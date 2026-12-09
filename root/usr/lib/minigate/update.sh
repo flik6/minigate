@@ -4,7 +4,7 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
 CURRENT_VERSION="2026.10.29"
-REPOSITORY="tpxcer/minigate"
+REPOSITORY="flik6/minigate"
 API_URL="https://api.github.com/repos/${REPOSITORY}/releases/latest"
 DOWNLOAD_ROOT="https://github.com/${REPOSITORY}/releases/download"
 STATE_FILE="/tmp/minigate-update-state.json"
@@ -160,6 +160,8 @@ backup_program() {
         usr/lib/lua/luci/controller/minigate.lua \
         usr/lib/lua/luci/model/cbi/minigate \
         usr/lib/lua/luci/view/minigate \
+        www/luci-static/resources/minigate \
+        lib/upgrade/keep.d/minigate \
         usr/share/nftables.d/table-pre/20-minigate-login-guard.nft \
         usr/share/nftables.d/chain-pre/input/20-minigate-login-guard.nft; do
         [ -e "/$path" ] && paths="$paths $path"
@@ -176,13 +178,17 @@ restore_program() {
     local backup="$1"
 
     /etc/init.d/minigate stop >> "$RUN_LOG" 2>&1 || true
-    rm -f /etc/init.d/minigate /usr/lib/lua/luci/controller/minigate.lua
+    rm -f /etc/init.d/minigate \
+        /usr/lib/lua/luci/controller/minigate.lua \
+        /lib/upgrade/keep.d/minigate
     rm -rf /usr/lib/minigate \
         /usr/lib/lua/luci/model/cbi/minigate \
-        /usr/lib/lua/luci/view/minigate
+        /usr/lib/lua/luci/view/minigate \
+        /www/luci-static/resources/minigate
     tar -xzf "$backup" -C / >> "$RUN_LOG" 2>&1 || return 1
-    chmod +x /etc/init.d/minigate /usr/lib/minigate/*.sh 2>/dev/null || true
-    rm -f /tmp/luci-indexcache /tmp/luci-modulecache
+    chmod +x /etc/init.d/minigate /usr/lib/minigate/*.sh /usr/lib/minigate/providers/*.sh 2>/dev/null || true
+    [ -f /etc/config/minigate ] && chmod 600 /etc/config/minigate 2>/dev/null || true
+    rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null || true
     /etc/init.d/minigate start >> "$RUN_LOG" 2>&1 9>&- || true
     /etc/init.d/uhttpd restart >> "$RUN_LOG" 2>&1 9>&- || true
 
@@ -320,11 +326,11 @@ run_apply_locked() {
         return 1
     fi
 
-    rm -f /tmp/luci-indexcache /tmp/luci-modulecache
-    /etc/init.d/uhttpd restart >> "$RUN_LOG" 2>&1 9>&- || true
+    rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null || true
     STATE_CURRENT="$LATEST_VERSION"
     write_state "success" 100 "$LATEST_VERSION" false false true "更新成功，服务已恢复"
     rm -rf "$work_dir"
+    ( sleep 2; /etc/init.d/uhttpd restart >> "$RUN_LOG" 2>&1 9>&- || true ) </dev/null >/dev/null 2>&1 9>&- &
     return 0
 }
 

@@ -2,38 +2,111 @@
 NGINX_CONF="${MINIGATE_NGINX_CONF:-/etc/minigate/nginx/minigate.conf}"
 SITES_DIR="${MINIGATE_SITES_DIR:-/etc/minigate/nginx/sites}"
 STREAMS_DIR="${MINIGATE_STREAMS_DIR:-/etc/minigate/nginx/streams}"
+CUSTOM_CONF_DIR="${MINIGATE_CUSTOM_CONF_DIR:-/etc/minigate/nginx/custom}"
+AUTH_DIR="${MINIGATE_AUTH_DIR:-/etc/minigate/nginx/auth}"
 CERT_DIR="${MINIGATE_CERT_DIR:-/etc/minigate/certs}"
 DEFAULT_CERT_DIR="${MINIGATE_DEFAULT_CERT_DIR:-${CERT_DIR}/_default}"
 LOGFILE="${MINIGATE_LOGFILE:-/var/log/minigate-proxy.log}"
 PID_FILE="${MINIGATE_PID_FILE:-/var/run/minigate-nginx.pid}"
 NGINX_ERROR_LOG="${MINIGATE_NGINX_ERROR_LOG:-/var/log/minigate-nginx-error.log}"
 ACCESS_LOG="${MINIGATE_ACCESS_LOG:-/var/log/minigate-access.log}"
+ACME_LOG="${MINIGATE_ACME_LOG:-/var/log/minigate-acme.log}"
+UPDATE_LOG="${MINIGATE_UPDATE_LOG:-/var/log/minigate-update.log}"
 SOCKET_DIR="${MINIGATE_SOCKET_DIR:-/var/run/minigate}"
 STREAM_MODULE="${MINIGATE_STREAM_MODULE:-/usr/lib/nginx/modules/ngx_stream_module.so}"
 ACCESS_LOG_MAX="${MINIGATE_ACCESS_LOG_MAX:-1048576}"
+AUX_LOG_MAX="${MINIGATE_AUX_LOG_MAX:-524288}"
 # OpenWrt 的 dnsmasq 以 addn-hosts=/tmp/hosts 读取整个目录，收到 SIGHUP 时重新加载
 LAN_HOSTS_FILE="${MINIGATE_LAN_HOSTS_FILE:-/tmp/hosts/minigate}"
+LAN_DOMAINS_FILE="${MINIGATE_LAN_DOMAINS_FILE:-${SOCKET_DIR}/lan_domains.list}"
+CERTS_CACHE="${MINIGATE_CERTS_CACHE:-${SOCKET_DIR}/certs.cache}"
 GEO_DIR="${MINIGATE_GEO_DIR:-/usr/lib/minigate/geo}"
 MIME_TYPES="${MINIGATE_MIME_TYPES:-/etc/nginx/mime.types}"
 LOCK_FILE="${MINIGATE_PROXY_LOCK:-/var/lock/minigate-proxy.lock}"
 STATUS_FILE="${MINIGATE_PROXY_STATUS:-/var/run/minigate/proxy.status}"
 INIT_SCRIPT="${MINIGATE_INIT:-/etc/init.d/minigate}"
-# 每次生成使用独立临时目录记录端口、默认站点和通配符设置，结束后删除
+MIGRATE_SCRIPT="${MINIGATE_MIGRATE_SCRIPT:-/usr/lib/minigate/migrate.sh}"
+ACME_SCRIPT="${MINIGATE_ACME_SCRIPT:-/usr/lib/minigate/acme.sh}"
+# 每次生成使用独立临时目录记录端口、默认站点、去重 geo 集合和通配符设置，结束后删除
 GEN_TMP=""
+SITE_INDEX=0
+
+# 当前站点渲染上下文（由 add_site 填充；直接调用 write_server 时回退默认值）
+SITE_SEC=""
+SITE_ALIASES=""
+SITE_SCHEME="http"
+SITE_SSL_VERIFY="0"
+SITE_SNI=""
+SITE_CERT_MODE="auto"
+SITE_CERT_ID=""
+SITE_CERT_DIR=""
+SITE_CERT_ENV=""
+SITE_HSTS="0"
+SITE_ACCESS_MODE="inherit"
+SITE_GEO_VAR=""
+SITE_ALLOW_VAR=""
+SITE_DENY_VAR=""
+SITE_MAX_BODY=""
+SITE_CONNECT_TIMEOUT=""
+SITE_READ_TIMEOUT=""
+SITE_SEND_TIMEOUT=""
+SITE_BUFFERING="0"
+SITE_REQ_BUFFERING=""
+SITE_AUTH_ENABLED="0"
+SITE_AUTH_REALM="Restricted"
+SITE_NOINDEX="0"
+SITE_EXTRA_CONF="0"
+SITE_REQ_HEADERS=""
+SITE_RESP_HEADERS=""
+SITE_LAN_DNS="inherit"
+SITE_LEGACY_SUB="0"
+
+reset_site_ctx() {
+    SITE_SEC=""
+    SITE_ALIASES=""
+    SITE_SCHEME="http"
+    SITE_SSL_VERIFY="0"
+    SITE_SNI=""
+    SITE_CERT_MODE="auto"
+    SITE_CERT_ID=""
+    SITE_CERT_DIR=""
+    SITE_CERT_ENV=""
+    SITE_HSTS="0"
+    SITE_ACCESS_MODE="inherit"
+    SITE_GEO_VAR=""
+    SITE_ALLOW_VAR=""
+    SITE_DENY_VAR=""
+    SITE_MAX_BODY=""
+    SITE_CONNECT_TIMEOUT=""
+    SITE_READ_TIMEOUT=""
+    SITE_SEND_TIMEOUT=""
+    SITE_BUFFERING="0"
+    SITE_REQ_BUFFERING=""
+    SITE_AUTH_ENABLED="0"
+    SITE_AUTH_REALM="Restricted"
+    SITE_NOINDEX="0"
+    SITE_EXTRA_CONF="0"
+    SITE_REQ_HEADERS=""
+    SITE_RESP_HEADERS=""
+    SITE_LAN_DNS="inherit"
+    SITE_LEGACY_SUB="0"
+}
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') [PROXY] $*" >> "$LOGFILE"; }
 
 # 生成配置时的提示同时写日志，并在总览页显示
 warn() {
     log "$*"
-    [ -n "$GEN_TMP" ] && printf '%s\n' "$*" >> "$GEN_TMP/warnings"
+    if [ -n "$GEN_TMP" ]; then
+        printf '%s\n' "$*" >> "$GEN_TMP/warnings"
+    fi
 }
 
 # LuCI 保存、证书续期和更新可能同时触发生成；串行化，避免互相删除刚生成的文件。
 lock_proxy() {
     command -v flock >/dev/null 2>&1 || return 0
-    mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null
-    exec 6>"$LOCK_FILE" || return 0
+    mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null || return 0
+    exec 6>"$LOCK_FILE" 2>/dev/null || return 0
     flock -x 6
 }
 
@@ -45,22 +118,637 @@ write_status() {
         printf 'result=%s\n' "$result"
         printf 'time=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
         printf 'message=%s\n' "$message"
-        [ -n "$GEN_TMP" ] && [ -f "$GEN_TMP/warnings" ] && sed 's/^/warning=/' "$GEN_TMP/warnings"
-    } > "$tmp" && mv -f "$tmp" "$STATUS_FILE"
+        if [ -n "$GEN_TMP" ] && [ -f "$GEN_TMP/warnings" ]; then
+            sed 's/^/warning=/' "$GEN_TMP/warnings"
+        fi
+    } > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
+    mv -f "$tmp" "$STATUS_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    return 0
 }
 
+# === 通用校验与解析辅助 ===
+
+json_escape() {
+    printf '%s' "$1" | awk '
+        BEGIN { ORS = "" }
+        {
+            if (NR > 1) printf "\\n"
+            gsub(/\\/, "\\\\")
+            gsub(/"/, "\\\"")
+            gsub(/\r/, "\\r")
+            gsub(/\t/, "\\t")
+            printf "%s", $0
+        }
+    '
+}
+
+lower_str() {
+    printf '%s' "$1" | tr 'A-Z' 'a-z'
+}
+
+is_safe_id() {
+    case "$1" in
+        ''|*[!A-Za-z0-9_-]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+is_valid_port() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+is_valid_domain() {
+    local d="$1"
+    [ -n "$d" ] || return 1
+    case "$d" in
+        \*.*) d="${d#\*.}" ;;
+    esac
+    printf '%s\n' "$d" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+}
+
+is_concrete_domain() {
+    printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
+}
+
+is_ipv4() {
+    printf '%s\n' "$1" | awk -F. '
+        NF != 4 { exit 1 }
+        { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i > 255) exit 1 }
+    '
+}
+
+is_ipv6() {
+    case "$1" in
+        *:*)
+            case "$1" in *[!0-9a-fA-F:]*) return 1 ;; esac
+            [ "${#1}" -le 39 ] && return 0
+            ;;
+    esac
+    return 1
+}
+
+is_valid_cidr_or_ip() {
+    local val="$1" addr mask
+    [ -n "$val" ] || return 1
+    case "$val" in
+        */*)
+            addr="${val%/*}"
+            mask="${val#*/}"
+            case "$mask" in ''|*[!0-9]*) return 1 ;; esac
+            if is_ipv4 "$addr"; then
+                [ "$mask" -ge 0 ] && [ "$mask" -le 32 ]
+                return $?
+            elif is_ipv6 "$addr"; then
+                [ "$mask" -ge 0 ] && [ "$mask" -le 128 ]
+                return $?
+            fi
+            return 1
+            ;;
+        *)
+            is_ipv4 "$val" || is_ipv6 "$val"
+            return $?
+            ;;
+    esac
+}
+
+is_valid_size() {
+    case "$1" in
+        0) return 0 ;;
+        *) printf '%s\n' "$1" | grep -Eq '^[0-9]+[kKmMgG]?$' ;;
+    esac
+}
+
+normalize_timeout() {
+    local v="$1"
+    [ -n "$v" ] || return 1
+    if printf '%s\n' "$v" | grep -Eq '^[0-9]+$'; then
+        [ "$v" -gt 0 ] || return 1
+        echo "${v}s"
+        return 0
+    fi
+    if printf '%s\n' "$v" | grep -Eq '^[0-9]+[smh]$'; then
+        echo "$v"
+        return 0
+    fi
+    return 1
+}
+
+# 解析 uci list：兼容 OpenWrt 单引号空格分隔（'a b' 'c'）与测试桩换行/空格输出
+uci_get_list() {
+    local raw
+    raw=$(uci -q get "$1" 2>/dev/null) || return 0
+    [ -n "$raw" ] || return 0
+    printf '%s\n' "$raw" | awk '
+        {
+            s = $0
+            if (index(s, "\047") > 0) {
+                while (length(s) > 0) {
+                    sub(/^[[:space:]]+/, "", s)
+                    if (length(s) == 0) break
+                    if (substr(s, 1, 1) == "\047") {
+                        s = substr(s, 2)
+                        p = index(s, "\047")
+                        if (p == 0) { print s; break }
+                        print substr(s, 1, p - 1)
+                        s = substr(s, p + 1)
+                    } else {
+                        if (match(s, /[[:space:]]/)) {
+                            print substr(s, 1, RSTART - 1)
+                            s = substr(s, RSTART + 1)
+                        } else {
+                            print s
+                            break
+                        }
+                    }
+                }
+            } else {
+                # 含冒号（如 Header: value）且未加引号时，按整行保留
+                if (index(s, ":") > 0 && s ~ /^[A-Za-z0-9_-]+[[:space:]]*:/) {
+                    print s
+                } else {
+                    n = split(s, arr, /[[:space:]]+/)
+                    for (i = 1; i <= n; i++) if (arr[i] != "") print arr[i]
+                }
+            }
+        }
+    '
+}
+
+# 读取 UCI 列表为以空格分隔的纯 token（用于 IP、域名、地区码）
+uci_get_tokens() {
+    uci_get_list "$1" | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+}
+
+# 若存在未迁移的 v1 配置且迁移脚本可执行，先执行幂等迁移（避免在持锁后递归调用）
+maybe_migrate() {
+    [ "${MINIGATE_IN_MIGRATE:-0}" = "1" ] && return 0
+    [ -x "$MIGRATE_SCRIPT" ] || return 0
+    local ver
+    ver=$(uci -q get minigate.global.schema_version 2>/dev/null)
+    case "$ver" in ''|*[!0-9]*) ver=0 ;; esac
+    if [ "$ver" -lt 2 ]; then
+        if uci -q show minigate 2>/dev/null | grep -Eq '=(proxy_wildcard|subproxy)$'; then
+            log "检测到旧版配置（schema_version=${ver}），执行自动迁移"
+            MINIGATE_IN_MIGRATE=1 MINIGATE_MIGRATE_SKIP_PREPARE=1 /bin/sh "$MIGRATE_SCRIPT" >/dev/null 2>&1 || \
+                log "自动迁移失败，继续以兼容模式解析配置"
+        fi
+    fi
+    return 0
+}
+
+# === 全局配置读取 ===
+
+get_ipv6_listen() {
+    local v6
+    v6=$(uci -q get minigate.global.ipv6_listen 2>/dev/null)
+    echo "${v6:-0}"
+}
+
+get_http_redirect() {
+    local enabled
+    enabled=$(uci -q get minigate.global.http_redirect 2>/dev/null)
+    echo "${enabled:-0}"
+}
+
+get_default_max_body() {
+    local v
+    v=$(uci -q get minigate.global.default_max_body_size 2>/dev/null)
+    if [ -n "$v" ] && is_valid_size "$v"; then
+        echo "$v"
+    else
+        echo "100m"
+    fi
+}
+
+get_default_read_timeout() {
+    local v norm
+    v=$(uci -q get minigate.global.default_read_timeout 2>/dev/null)
+    if norm=$(normalize_timeout "$v" 2>/dev/null); then
+        echo "$norm"
+    else
+        echo "300s"
+    fi
+}
+
+# === 证书缓存与真实 SAN（RFC 6125）匹配 ===
+
+# 解析单个证书目录元数据，输出 TSV：cert_id\tprod|staging\texpires_epoch\tsan_csv\tcert_dir
+inspect_cert_dir() {
+    local cid="$1" dir="$2" cert env="prod" exp="0" sans="" enddate
+    cert="${dir}/fullchain.pem"
+    [ -f "$cert" ] && [ -f "${dir}/key.pem" ] || return 1
+
+    if command -v openssl >/dev/null 2>&1; then
+        local issuer
+        issuer=$(openssl x509 -in "$cert" -noout -issuer 2>/dev/null)
+        if printf '%s' "$issuer" | grep -qiE 'staging|fake'; then
+            env="staging"
+        fi
+        enddate=$(openssl x509 -in "$cert" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
+        if [ -n "$enddate" ]; then
+            exp=$(date -u -d "$enddate" +%s 2>/dev/null || echo 0)
+            case "$exp" in ''|*[!0-9]*) exp=0 ;; esac
+        fi
+        sans=$(openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | \
+            tr ',' '\n' | sed -n 's/^[[:space:]]*DNS://p' | tr -d ' \r' | tr 'A-Z' 'a-z' | \
+            awk '!seen[$0]++' | paste -sd, - 2>/dev/null)
+        if [ -z "$sans" ]; then
+            sans=$(openssl x509 -in "$cert" -noout -text 2>/dev/null | \
+                grep -oE 'DNS:[^,[:space:]]+' | sed 's/^DNS://' | tr 'A-Z' 'a-z' | \
+                awk '!seen[$0]++' | paste -sd, - 2>/dev/null)
+        fi
+        if [ -z "$sans" ]; then
+            local cn
+            cn=$(openssl x509 -in "$cert" -noout -subject 2>/dev/null | \
+                sed -n 's/.*CN[[:space:]]*=[[:space:]]*\([^,/]*\).*/\1/p' | tr -d ' \r' | tr 'A-Z' 'a-z')
+            [ -n "$cn" ] && sans="$cn"
+        fi
+    fi
+
+    # 测试桩中 openssl 可能为空操作；回退目录名推断以兼容旧测试
+    if [ -z "$sans" ]; then
+        sans=$(printf '%s' "$cid" | sed 's/^_wildcard_\./*./' | tr 'A-Z' 'a-z')
+    fi
+
+    printf '%s\t%s\t%s\t%s\t%s\n' "$cid" "$env" "$exp" "$sans" "$dir"
+}
+
+# 获取可用的证书缓存文件路径；优先读 certs.cache，否则尝试 acme.sh refresh_cache，再回退目录扫描
+get_certs_cache_file() {
+    if [ -f "$CERTS_CACHE" ]; then
+        echo "$CERTS_CACHE"
+        return 0
+    fi
+    if [ -x "$ACME_SCRIPT" ]; then
+        MINIGATE_CERT_DIR="$CERT_DIR" MINIGATE_CERTS_CACHE="$CERTS_CACHE" \
+            /bin/sh "$ACME_SCRIPT" refresh_cache >/dev/null 2>&1 || true
+        if [ -f "$CERTS_CACHE" ]; then
+            echo "$CERTS_CACHE"
+            return 0
+        fi
+    fi
+    local tmp_cache=""
+    if [ -n "$GEN_TMP" ]; then
+        tmp_cache="${GEN_TMP}/certs.cache"
+        [ -f "$tmp_cache" ] && { echo "$tmp_cache"; return 0; }
+    else
+        return 1
+    fi
+    : > "$tmp_cache"
+    [ -d "$CERT_DIR" ] || { echo "$tmp_cache"; return 0; }
+
+    local d base target
+    for d in "$CERT_DIR"/*; do
+        [ -e "$d" ] || continue
+        base=$(basename "$d")
+        [ "$base" = "_default" ] && continue
+        if [ -L "$d" ]; then
+            target=$(readlink -f "$d" 2>/dev/null)
+            [ -d "$target" ] || continue
+            # 避免把旧版指向 _wildcard_ 的根域软链当作真实精确证书重复纳入
+            case "$(basename "$target")" in
+                _wildcard_.*) continue ;;
+            esac
+            d="$target"
+        fi
+        [ -d "$d" ] || continue
+        inspect_cert_dir "$base" "$d" >> "$tmp_cache" 2>/dev/null || true
+    done
+    echo "$tmp_cache"
+}
+
+# 按 RFC 6125 判断域名是否匹配给定逗号分隔的 SAN 列表；返回 2=精确，1=一级通配符，0=不匹配
+san_match_rank() {
+    local domain="$1" san_csv="$2"
+    awk -v dom="$(lower_str "$domain")" -v csv="$(lower_str "$san_csv")" '
+        BEGIN {
+            sub(/\.$/, "", dom)
+            best = 0
+            n = split(csv, arr, ",")
+            for (i = 1; i <= n; i++) {
+                s = arr[i]
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+                sub(/\.$/, "", s)
+                if (s == "") continue
+                if (s == dom) {
+                    if (2 > best) best = 2
+                } else if (substr(s, 1, 2) == "*.") {
+                    base = substr(s, 3)
+                    blen = length(base)
+                    dlen = length(dom)
+                    if (blen > 0 && dlen > blen + 1) {
+                        suffix = substr(dom, dlen - blen)
+                        if (suffix == "." base) {
+                            prefix = substr(dom, 1, dlen - blen - 1)
+                            if (prefix != "" && index(prefix, ".") == 0) {
+                                if (1 > best) best = 1
+                            }
+                        }
+                    }
+                }
+            }
+            print best
+        }
+    '
+}
+
+# 匹配证书：match_cert <domain> [cert_mode] [cert_id]
+# 成功输出 TSV：cert_dir\tenv\tcert_id\tmatch_type\texpires_epoch
+match_cert() {
+    local domain="$1" mode="${2:-auto}" cid="${3:-}" cache_file own_cache=""
+    domain=$(lower_str "$domain")
+    cache_file=$(get_certs_cache_file)
+    if [ -z "$cache_file" ]; then
+        own_cache=$(mktemp "${TMPDIR:-/tmp}/minigate-cc.XXXXXX") || return 1
+        local prev_gen="$GEN_TMP"
+        GEN_TMP=$(mktemp -d "${TMPDIR:-/tmp}/minigate-ccdir.XXXXXX") || { rm -f "$own_cache"; return 1; }
+        cache_file=$(get_certs_cache_file)
+        cp "$cache_file" "$own_cache" 2>/dev/null || : > "$own_cache"
+        rm -rf "$GEN_TMP"
+        GEN_TMP="$prev_gen"
+        cache_file="$own_cache"
+    fi
+
+    if [ "$mode" = "manual" ] && [ -n "$cid" ]; then
+        local row c_id c_env c_exp c_san c_dir rank mtype
+        row=$(awk -F'\t' -v id="$cid" '$1 == id { print; exit }' "$cache_file" 2>/dev/null)
+        if [ -n "$row" ]; then
+            c_id=$(printf '%s' "$row" | cut -f1)
+            c_env=$(printf '%s' "$row" | cut -f2)
+            c_exp=$(printf '%s' "$row" | cut -f3)
+            c_san=$(printf '%s' "$row" | cut -f4)
+            c_dir=$(printf '%s' "$row" | cut -f5)
+            if [ -f "${c_dir}/fullchain.pem" ] && [ -f "${c_dir}/key.pem" ]; then
+                rank=$(san_match_rank "$domain" "$c_san")
+                if [ "$rank" -gt 0 ]; then
+                    mtype="manual"
+                else
+                    mtype="manual_mismatch"
+                fi
+                [ -n "$own_cache" ] && rm -f "$own_cache"
+                printf '%s\t%s\t%s\t%s\t%s\n' "$c_dir" "${c_env:-prod}" "$c_id" "$mtype" "${c_exp:-0}"
+                return 0
+            fi
+        fi
+        # 回退直接检查 cert_dir 或 UCI cert 段
+        local udir=""
+        if is_safe_id "$cid"; then
+            udir=$(uci -q get "minigate.${cid}.cert_dir" 2>/dev/null)
+        fi
+        [ -n "$udir" ] || udir="${CERT_DIR}/${cid}"
+        if [ -f "${udir}/fullchain.pem" ] && [ -f "${udir}/key.pem" ]; then
+            row=$(inspect_cert_dir "$cid" "$udir")
+            c_env=$(printf '%s' "$row" | cut -f2)
+            c_exp=$(printf '%s' "$row" | cut -f3)
+            c_san=$(printf '%s' "$row" | cut -f4)
+            rank=$(san_match_rank "$domain" "$c_san")
+            [ "$rank" -gt 0 ] && mtype="manual" || mtype="manual_mismatch"
+            [ -n "$own_cache" ] && rm -f "$own_cache"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$udir" "${c_env:-prod}" "$cid" "$mtype" "${c_exp:-0}"
+            return 0
+        fi
+        [ -n "$own_cache" ] && rm -f "$own_cache"
+        return 1
+    fi
+
+    # auto 模式：从缓存中按 RFC 6125 排序选出最优有效证书
+    # 优先级：精确 SAN (2) > 一级通配符 *.base SAN (1)；同级 prod (1) > staging (0)；同级到期时间更晚
+    local best_line="" best_rank=0 best_env=0 best_exp=-1
+    local line c_id c_env c_exp c_san c_dir rank erank mtype
+    while IFS="$(printf '\t')" read -r c_id c_env c_exp c_san c_dir; do
+        [ -n "$c_dir" ] || continue
+        [ -f "${c_dir}/fullchain.pem" ] && [ -f "${c_dir}/key.pem" ] || continue
+        rank=$(san_match_rank "$domain" "$c_san")
+        [ "$rank" -gt 0 ] || continue
+        [ "$c_env" = "staging" ] && erank=0 || erank=1
+        case "$c_exp" in ''|*[!0-9]*) c_exp=0 ;; esac
+        if [ "$rank" -gt "$best_rank" ] || \
+           { [ "$rank" -eq "$best_rank" ] && [ "$erank" -gt "$best_env" ]; } || \
+           { [ "$rank" -eq "$best_rank" ] && [ "$erank" -eq "$best_env" ] && [ "$c_exp" -gt "$best_exp" ]; }; then
+            best_rank="$rank"
+            best_env="$erank"
+            best_exp="$c_exp"
+            [ "$rank" -eq 2 ] && mtype="exact" || mtype="wildcard"
+            best_line=$(printf '%s\t%s\t%s\t%s\t%s' "$c_dir" "${c_env:-prod}" "$c_id" "$mtype" "$c_exp")
+        fi
+    done < "$cache_file"
+
+    [ -n "$own_cache" ] && rm -f "$own_cache"
+    if [ -n "$best_line" ]; then
+        printf '%s\n' "$best_line"
+        return 0
+    fi
+    return 1
+}
+
+# 向后兼容辅助：仅输出证书目录
+find_cert() {
+    local res
+    res=$(match_cert "$1" auto "") || return 1
+    printf '%s\n' "$res" | cut -f1
+}
+
+# nginx 1.25 起用独立的 http2 指令；同时兼容以后的主版本号
+check_h2() {
+    local v major minor
+    v=$(nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
+    major=${v%%.*}
+    minor=${v#*.}
+    case "$major" in ''|*[!0-9]*) major=0 ;; esac
+    case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
+    if [ "$major" -gt 1 ] || { [ "$major" = "1" ] && [ "$minor" -ge 25 ]; }; then
+        echo "new"
+    else
+        echo "old"
+    fi
+}
+
+# === 访问控制（全局 + 站点级去重 Geo + IP 黑白名单） ===
+
+write_lan_ipv6_access() {
+    local status address mask i=0
+    status=$(ubus call network.interface.lan status 2>/dev/null)
+    [ -n "$status" ] || return 0
+    # LAN 获得的全球 IPv6 前缀也属于内网；只接受 LAN 接口实际分配的子网。
+    while [ "$i" -lt 32 ]; do
+        address=$(printf '%s' "$status" | jsonfilter -e "@[\"ipv6-prefix-assignment\"][${i}].address" 2>/dev/null)
+        mask=$(printf '%s' "$status" | jsonfilter -e "@[\"ipv6-prefix-assignment\"][${i}].mask" 2>/dev/null)
+        [ -n "$address" ] || break
+        i=$((i + 1))
+        case "$address" in *[!0-9a-fA-F:]*|[!23]*) continue ;; esac
+        case "$mask" in ''|*[!0-9]*) continue ;; esac
+        [ "$mask" -ge 48 ] && [ "$mask" -le 128 ] || continue
+        echo "        ${address}/${mask} 1;"
+    done
+}
+
+write_global_whitelist_entries() {
+    local ip
+    for ip in $(uci_get_tokens minigate.global.access_whitelist); do
+        if is_valid_cidr_or_ip "$ip"; then
+            echo "        ${ip} 1;"
+        else
+            log "访问范围：忽略无效全局白名单项 ${ip}"
+        fi
+    done
+}
+
+write_geo_private_base() {
+    cat <<'EOF'
+        default 0;
+        127.0.0.1/32 1;
+        10.0.0.0/8 1;
+        172.16.0.0/12 1;
+        192.168.0.0/16 1;
+        ::1/128 1;
+        fc00::/7 1;
+        fe80::/10 1;
+EOF
+    write_lan_ipv6_access
+    write_global_whitelist_entries
+}
+
+write_geo_region_includes() {
+    local regions="$1" region
+    for region in $(printf '%s' "$regions" | tr ' ' '\n' | sort -u); do
+        [ -n "$region" ] || continue
+        # 仅接受随包提供的省级代码，防止 UCI 值进入路径或 Nginx 指令。
+        case "$region" in
+            [0-9][0-9]0000) ;;
+            *) log "访问范围：忽略无效地区代码"; continue ;;
+        esac
+        if [ -f "$GEO_DIR/$region.conf" ] && grep -q "^${region} " "$GEO_DIR/regions.txt" 2>/dev/null; then
+            echo "        include ${GEO_DIR}/${region}.conf;"
+        else
+            log "访问范围：地区 ${region} 数据缺失，该地区公网请求将被拒绝"
+        fi
+    done
+}
+
+# 同端口分流已由本机 stream 写入 PROXY protocol；不读取访客传来的转发头。
+write_geo_access() {
+    [ "$(uci -q get minigate.global.access_enabled 2>/dev/null)" = "1" ] || return 0
+    echo '    geo $minigate_client_addr $minigate_geo_allowed {'
+    write_geo_private_base
+    write_geo_region_includes "$(uci -q get minigate.global.access_regions 2>/dev/null)"
+    echo "    }"
+}
+
+# 规范化并登记去重 geo 地区集合，输出变量名（不含 $）
+register_geo_set() {
+    local raw_regions="$1" canonical hash
+    canonical=$(printf '%s' "$raw_regions" | tr ' ,' '\n\n' | grep -E '^[0-9]{2}0000$' | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+    hash=$(printf '%s' "${canonical:-_empty_}" | md5sum | cut -c1-8)
+    if [ -n "$GEN_TMP" ]; then
+        if ! grep -q "^${hash}|" "${GEN_TMP}/geo_sets" 2>/dev/null; then
+            printf '%s|%s\n' "$hash" "$canonical" >> "${GEN_TMP}/geo_sets"
+        fi
+    fi
+    echo "minigate_geo_${hash}"
+}
+
+register_lan_geo() {
+    [ -n "$GEN_TMP" ] && : > "${GEN_TMP}/geo_need_lan"
+    echo "minigate_geo_lan"
+}
+
+# 登记去重 IP 白/黑名单 geo 块，输出变量名（不含 $）；无有效条目时输出空
+register_ip_acl() {
+    local kind="$1" raw_ips="$2" ip valid="" hash
+    for ip in $(printf '%s' "$raw_ips" | tr ',\n' '  '); do
+        [ -n "$ip" ] || continue
+        if is_valid_cidr_or_ip "$ip"; then
+            valid="${valid} ${ip}"
+        else
+            warn "访问控制：忽略无效 IP/CIDR ${ip}"
+        fi
+    done
+    valid=$(printf '%s' "$valid" | tr ' ' '\n' | awk 'NF && !seen[$0]++' | sort | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+    [ -n "$valid" ] || return 0
+    hash=$(printf '%s' "$valid" | md5sum | cut -c1-8)
+    if [ -n "$GEN_TMP" ]; then
+        if ! grep -q "^${kind}|${hash}|" "${GEN_TMP}/ip_acls" 2>/dev/null; then
+            printf '%s|%s|%s\n' "$kind" "$hash" "$valid" >> "${GEN_TMP}/ip_acls"
+        fi
+    fi
+    echo "minigate_${kind}_${hash}"
+}
+
+# 在 http {} 中输出去重后的站点级 geo 与 IP ACL 块
+write_extra_geo_blocks() {
+    [ -n "$GEN_TMP" ] || return 0
+    if [ -f "${GEN_TMP}/geo_need_lan" ]; then
+        echo '    geo $minigate_client_addr $minigate_geo_lan {'
+        write_geo_private_base
+        echo "    }"
+    fi
+    if [ -f "${GEN_TMP}/geo_sets" ]; then
+        local hash regions
+        while IFS='|' read -r hash regions; do
+            [ -n "$hash" ] || continue
+            echo "    geo \$minigate_client_addr \$minigate_geo_${hash} {"
+            write_geo_private_base
+            write_geo_region_includes "$regions"
+            echo "    }"
+        done < "${GEN_TMP}/geo_sets"
+    fi
+    if [ -f "${GEN_TMP}/ip_acls" ]; then
+        local kind hash ips ip
+        while IFS='|' read -r kind hash ips; do
+            [ -n "$hash" ] || continue
+            echo "    geo \$minigate_client_addr \$minigate_${kind}_${hash} {"
+            echo "        default 0;"
+            for ip in $ips; do
+                echo "        ${ip} 1;"
+            done
+            echo "    }"
+        done < "${GEN_TMP}/ip_acls"
+    fi
+}
+
+write_geo_guard() {
+    [ "$(uci -q get minigate.global.access_enabled 2>/dev/null)" = "1" ] || return 0
+    echo '    if ($minigate_geo_allowed = 0) { return 444; }' >> "$1"
+}
+
+write_site_access_guard() {
+    local conf="$1" gvar="$SITE_GEO_VAR" avar="$SITE_ALLOW_VAR" dvar="$SITE_DENY_VAR"
+    if [ -z "$gvar" ] && [ "$SITE_ACCESS_MODE" = "inherit" ]; then
+        if [ "$(uci -q get minigate.global.access_enabled 2>/dev/null)" = "1" ]; then
+            gvar="minigate_geo_allowed"
+        fi
+    fi
+    if [ -z "$avar" ] && [ -z "$dvar" ]; then
+        [ -n "$gvar" ] && echo "    if (\$${gvar} = 0) { return 444; }" >> "$conf"
+        return 0
+    fi
+    # 存在站点白名单/黑名单时：站点 allow_ip 优先放行 > deny_ip 拒绝 > 地区/LAN 策略
+    echo '    set $minigate_access_ok 1;' >> "$conf"
+    [ -n "$gvar" ] && echo "    if (\$${gvar} = 0) { set \$minigate_access_ok 0; }" >> "$conf"
+    [ -n "$dvar" ] && echo "    if (\$${dvar} = 1) { set \$minigate_access_ok 0; }" >> "$conf"
+    [ -n "$avar" ] && echo "    if (\$${avar} = 1) { set \$minigate_access_ok 1; }" >> "$conf"
+    echo '    if ($minigate_access_ok = 0) { return 444; }' >> "$conf"
+}
+
+# === 主配置生成 ===
+
 generate_main_conf() {
-    local http_redirect=$(get_http_redirect)
-    local use_stream=0
+    local use_stream=0 default_body
     mkdir -p "$(dirname "$NGINX_CONF")" "$SITES_DIR" "$STREAMS_DIR" "$SOCKET_DIR"
 
-    if [ "$http_redirect" = "1" ] && ls "$STREAMS_DIR"/*.conf >/dev/null 2>&1; then
+    # 修复单站点 308 跳转开关 bug：只要存在 stream 配置文件，无论全局 http_redirect 为何都加载 stream {}
+    if ls "$STREAMS_DIR"/*.conf >/dev/null 2>&1; then
         use_stream=1
     fi
     if [ "$use_stream" = "1" ] && [ ! -f "$STREAM_MODULE" ]; then
         warn "同端口HTTP跳转需要 nginx-mod-stream，请先安装"
         return 1
     fi
+
+    default_body=$(get_default_max_body)
 
     : > "$NGINX_CONF"
     [ "$use_stream" = "1" ] && echo "load_module ${STREAM_MODULE};" >> "$NGINX_CONF"
@@ -81,14 +769,16 @@ EOF
 http {
 EOF
     echo "    include ${MIME_TYPES};" >> "$NGINX_CONF"
-    cat >> "$NGINX_CONF" <<'EOF'
+    cat >> "$NGINX_CONF" <<EOF
     default_type application/octet-stream;
     server_names_hash_bucket_size 64;
-    sendfile on; keepalive_timeout 65; client_max_body_size 100m;
+    sendfile on; keepalive_timeout 65; client_max_body_size ${default_body};
     gzip on; gzip_types text/plain text/css application/json application/javascript text/xml;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers off;
     ssl_session_cache shared:SSL:10m;
+EOF
+    cat >> "$NGINX_CONF" <<'EOF'
     map $proxy_protocol_addr $minigate_client_addr {
         default $proxy_protocol_addr;
         "" $remote_addr;
@@ -111,6 +801,7 @@ EOF
         '"ua":"$http_user_agent"}';
 EOF
     write_geo_access >> "$NGINX_CONF"
+    write_extra_geo_blocks >> "$NGINX_CONF"
     echo "    access_log ${ACCESS_LOG} minigate_json;" >> "$NGINX_CONF"
     echo "    include ${SITES_DIR}/*.conf;" >> "$NGINX_CONF"
     cat >> "$NGINX_CONF" <<'EOF'
@@ -118,99 +809,7 @@ EOF
 EOF
 }
 
-find_cert() {
-    local domain="$1"
-    local parent=$(echo "$domain" | sed 's/^[^.]*\.//')
-    for try in "$domain" "_wildcard_.${parent}" "$parent"; do
-        [ -f "${CERT_DIR}/${try}/fullchain.pem" ] && { echo "${CERT_DIR}/${try}"; return 0; }
-    done
-    for try in "$parent" "$domain"; do
-        [ -L "${CERT_DIR}/${try}" ] && {
-            local t=$(readlink -f "${CERT_DIR}/${try}")
-            [ -f "${t}/fullchain.pem" ] && { echo "$t"; return 0; }
-        }
-    done
-    return 1
-}
-
-# nginx 1.25 起用独立的 http2 指令；同时兼容以后的主版本号
-check_h2() {
-    local v major minor
-    v=$(nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
-    major=${v%%.*}
-    minor=${v#*.}
-    case "$major" in ''|*[!0-9]*) major=0 ;; esac
-    case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
-    if [ "$major" -gt 1 ] || { [ "$major" = "1" ] && [ "$minor" -ge 25 ]; }; then
-        echo "new"
-    else
-        echo "old"
-    fi
-}
-
-# 读取全局 IPv6 监听设置
-get_ipv6_listen() {
-    local v6=$(uci -q get minigate.global.ipv6_listen)
-    echo "${v6:-0}"
-}
-
-get_http_redirect() {
-    local enabled=$(uci -q get minigate.global.http_redirect)
-    echo "${enabled:-0}"
-}
-
-# 同端口分流已由本机 stream 写入 PROXY protocol；不读取访客传来的转发头。
-write_geo_access() {
-    [ "$(uci -q get minigate.global.access_enabled)" = "1" ] || return 0
-    cat <<'EOF'
-    geo $minigate_client_addr $minigate_geo_allowed {
-        default 0;
-        127.0.0.1/32 1;
-        10.0.0.0/8 1;
-        172.16.0.0/12 1;
-        192.168.0.0/16 1;
-        ::1/128 1;
-        fc00::/7 1;
-        fe80::/10 1;
-EOF
-    write_lan_ipv6_access
-    local region
-    for region in $(uci -q get minigate.global.access_regions | tr ' ' '\n' | sort -u); do
-        # 仅接受随包提供的省级代码，防止 UCI 值进入路径或 Nginx 指令。
-        case "$region" in
-            [0-9][0-9]0000) ;;
-            *) log "访问范围：忽略无效地区代码"; continue ;;
-        esac
-        if [ -f "$GEO_DIR/$region.conf" ] && grep -q "^${region} " "$GEO_DIR/regions.txt"; then
-            echo "        include ${GEO_DIR}/${region}.conf;"
-        else
-            log "访问范围：地区 ${region} 数据缺失，该地区公网请求将被拒绝"
-        fi
-    done
-    echo "    }"
-}
-
-write_lan_ipv6_access() {
-    local status address mask i=0
-    status=$(ubus call network.interface.lan status 2>/dev/null)
-    [ -n "$status" ] || return 0
-    # LAN 获得的全球 IPv6 前缀也属于内网；只接受 LAN 接口实际分配的子网。
-    while [ "$i" -lt 32 ]; do
-        address=$(printf '%s' "$status" | jsonfilter -e "@[\"ipv6-prefix-assignment\"][${i}].address" 2>/dev/null)
-        mask=$(printf '%s' "$status" | jsonfilter -e "@[\"ipv6-prefix-assignment\"][${i}].mask" 2>/dev/null)
-        [ -n "$address" ] || break
-        i=$((i + 1))
-        case "$address" in *[!0-9a-fA-F:]*|[!23]*) continue ;; esac
-        case "$mask" in ''|*[!0-9]*) continue ;; esac
-        [ "$mask" -ge 48 ] && [ "$mask" -le 128 ] || continue
-        echo "        ${address}/${mask} 1;"
-    done
-}
-
-write_geo_guard() {
-    [ "$(uci -q get minigate.global.access_enabled)" = "1" ] || return 0
-    echo '    if ($minigate_geo_allowed = 0) { return 444; }' >> "$1"
-}
+# === 默认站点与 Stream 复用 ===
 
 ensure_default_cert() {
     mkdir -p "$DEFAULT_CERT_DIR"
@@ -274,24 +873,29 @@ SEOF
 
 ensure_default_server() {
     local lport="$1" ssl="$2" h2s="$3" ipv6_listen="$4" mux="$5"
-    local key=$(echo "${lport}_${ssl}_${mux}" | tr -c 'A-Za-z0-9_' '_')
-    local mark="${GEN_TMP}/default_${key}"
+    local key mark
+    key=$(echo "${lport}_${ssl}_${mux}" | tr -c 'A-Za-z0-9_' '_')
+    mark="${GEN_TMP}/default_${key}"
     [ -f "$mark" ] && return 0
     : > "$mark"
     write_default_server "${SITES_DIR}/000_default_${key}.conf" "$lport" "$ssl" "$h2s" "$ipv6_listen" "$mux"
 }
 
 write_redirect_server() {
-    local conf="$1" domain="$2" lport="$3"
-    local authority="$domain"
-    [ "$lport" = "443" ] || authority="${domain}:${lport}"
+    local conf="$1" domain="$2" lport="$3" aliases="${4:-}"
+    local server_names="$domain" authority="$domain"
+    if [ -n "$aliases" ]; then
+        server_names="${domain} ${aliases}"
+        authority='$host'
+    fi
+    [ "$lport" = "443" ] || authority="${authority}:${lport}"
 
     cat >> "$conf" <<SEOF
 server {
     listen unix:${SOCKET_DIR}/http_${lport}.sock proxy_protocol;
-    server_name ${domain};
+    server_name ${server_names};
 SEOF
-    write_geo_guard "$conf"
+    write_site_access_guard "$conf"
     cat >> "$conf" <<SEOF
     return 308 https://${authority}\$request_uri;
 }
@@ -322,16 +926,197 @@ SEOF
 SEOF
 }
 
-# 写一个完整的 server block（带 proxy_pass），同时支持 IPv6
+# === 安全 Header / 上游 / Location 渲染 ===
+
+# 校验并输出一条自定义请求/响应头（白名单防 Nginx 指令注入）
+emit_safe_header() {
+    local conf="$1" directive="$2" raw="$3" extra="${4:-}"
+    local name val
+    case "$raw" in
+        *:*) ;;
+        *) warn "自定义 Header 格式无效（缺少冒号），已忽略：${raw}"; return 1 ;;
+    esac
+    name=$(printf '%s' "${raw%%:*}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    val=$(printf '%s' "${raw#*:}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    if ! printf '%s\n' "$name" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]*$'; then
+        warn "自定义 Header 名称非法，已忽略：${name}"
+        return 1
+    fi
+    # 拒绝任何可能闭合引号或注入 Nginx 指令的字符（含 CR/LF 等控制字符）
+    if [ -z "$val" ] || printf '%s' "$val" | grep -Eq '[;\{\}"'"'"'\\`]|[[:cntrl:]]'; then
+        warn "自定义 Header 值含非法字符，已忽略：${name}"
+        return 1
+    fi
+    if [ -n "$extra" ]; then
+        printf '    %s %s "%s" %s;\n' "$directive" "$name" "$val" "$extra" >> "$conf"
+    else
+        printf '        %s %s "%s";\n' "$directive" "$name" "$val" >> "$conf"
+    fi
+}
+
+format_target_host() {
+    local taddr="$1"
+    case "$taddr" in
+        \[*\]) echo "$taddr" ;;
+        *:*) echo "[${taddr}]" ;;
+        *) echo "$taddr" ;;
+    esac
+}
+
+# 渲染单个 location 内部的上游转发指令（支持 http/https/grpc/grpcs）
+write_upstream_directives() {
+    local conf="$1" scheme="$2" taddr="$3" tport="$4" tpath="$5" ssl_verify="$6" sni="$7" ws="$8"
+    local cto="$9"
+    shift 9
+    local rto="${1:-300s}" sto="${2:-}" buf="${3:-0}" rbuf="${4:-}" req_headers="${5:-}"
+    local target_host
+    target_host=$(format_target_host "$taddr")
+
+    case "$scheme" in
+        grpc|grpcs)
+            cat >> "$conf" <<SEOF
+        grpc_pass ${scheme}://${target_host}:${tport};
+        grpc_set_header Host \$host;
+        grpc_set_header X-Real-IP \$minigate_client_addr;
+        grpc_set_header X-Forwarded-For \$minigate_client_addr;
+SEOF
+            [ -n "$cto" ] && echo "        grpc_connect_timeout ${cto};" >> "$conf"
+            [ -n "$rto" ] && echo "        grpc_read_timeout ${rto};" >> "$conf"
+            [ -n "$sto" ] && echo "        grpc_send_timeout ${sto};" >> "$conf"
+            if [ "$scheme" = "grpcs" ]; then
+                echo "        grpc_ssl_server_name on;" >> "$conf"
+                if [ "${ssl_verify:-0}" = "1" ]; then
+                    echo "        grpc_ssl_verify on;" >> "$conf"
+                else
+                    echo "        grpc_ssl_verify off;" >> "$conf"
+                fi
+                if [ -n "$sni" ] && is_valid_domain "$sni"; then
+                    echo "        grpc_ssl_name ${sni};" >> "$conf"
+                fi
+            fi
+            if [ -n "$req_headers" ]; then
+                printf '%s\n' "$req_headers" | while IFS= read -r hdr; do
+                    [ -n "$hdr" ] || continue
+                    emit_safe_header "$conf" "grpc_set_header" "$hdr"
+                done
+            fi
+            ;;
+        *)
+            [ "$scheme" = "https" ] || scheme="http"
+            cat >> "$conf" <<SEOF
+        proxy_pass ${scheme}://${target_host}:${tport}${tpath};
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$minigate_client_addr;
+        proxy_set_header X-Forwarded-For \$minigate_client_addr;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_http_version 1.1;
+SEOF
+            [ -n "$cto" ] && echo "        proxy_connect_timeout ${cto};" >> "$conf"
+            echo "        proxy_read_timeout ${rto};" >> "$conf"
+            [ -n "$sto" ] && echo "        proxy_send_timeout ${sto};" >> "$conf"
+            if [ "$buf" = "1" ]; then
+                echo "        proxy_buffering on;" >> "$conf"
+            else
+                echo "        proxy_buffering off;" >> "$conf"
+            fi
+            if [ "$rbuf" = "0" ]; then
+                echo "        proxy_request_buffering off;" >> "$conf"
+            elif [ "$rbuf" = "1" ]; then
+                echo "        proxy_request_buffering on;" >> "$conf"
+            fi
+            if [ "${ws:-1}" != "0" ]; then
+                cat >> "$conf" <<'SEOF'
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $minigate_connection_upgrade;
+SEOF
+            fi
+            if [ "$scheme" = "https" ]; then
+                echo "        proxy_ssl_server_name on;" >> "$conf"
+                if [ "${ssl_verify:-0}" = "1" ]; then
+                    echo "        proxy_ssl_verify on;" >> "$conf"
+                else
+                    echo "        proxy_ssl_verify off;" >> "$conf"
+                fi
+                if [ -n "$sni" ] && is_valid_domain "$sni"; then
+                    echo "        proxy_ssl_name ${sni};" >> "$conf"
+                fi
+            fi
+            if [ -n "$req_headers" ]; then
+                printf '%s\n' "$req_headers" | while IFS= read -r hdr; do
+                    [ -n "$hdr" ] || continue
+                    emit_safe_header "$conf" "proxy_set_header" "$hdr"
+                done
+            fi
+            ;;
+    esac
+}
+
+# 渲染关联到当前 proxy 段的 proxy_location 子路由
+write_proxy_locations() {
+    local conf="$1" parent_sec="$2" default_scheme="$3" default_taddr="$4" default_tport="$5"
+    local default_ssl_verify="$6" default_sni="$7" default_ws="$8" cto="$9"
+    shift 9
+    local rto="${1:-300s}" sto="${2:-}" buf="${3:-0}" rbuf="${4:-}" req_headers="${5:-}"
+    [ -n "$parent_sec" ] || return 0
+
+    local loc_secs lsec lparent len ltype lpath lscheme ltaddr ltport ltpath lverify lsni lws op
+    loc_secs=$(uci -q show minigate 2>/dev/null | grep '=proxy_location$' | cut -d. -f2 | cut -d= -f1)
+    for lsec in $loc_secs; do
+        lparent=$(uci -q get "minigate.${lsec}.proxy" 2>/dev/null)
+        [ "$lparent" = "$parent_sec" ] || continue
+        len=$(uci -q get "minigate.${lsec}.enabled" 2>/dev/null)
+        [ "${len:-1}" = "1" ] || continue
+        ltype=$(uci -q get "minigate.${lsec}.match_type" 2>/dev/null); ltype="${ltype:-prefix}"
+        lpath=$(uci -q get "minigate.${lsec}.path" 2>/dev/null)
+        [ -n "$lpath" ] || continue
+        if printf '%s' "$lpath" | grep -Eq '[;\{\}[:space:]"'"'"']'; then
+            warn "跳过路径路由 ${lsec}：路径含非法字符"
+            continue
+        fi
+        case "$ltype" in
+            exact) op="= " ;;
+            regex) op="~ " ;;
+            *)
+                op=""
+                if [ "$lpath" = "/" ]; then
+                    warn "跳过路径路由 ${lsec}：前缀 / 与默认根路由重复"
+                    continue
+                fi
+                ;;
+        esac
+        lscheme=$(uci -q get "minigate.${lsec}.target_scheme" 2>/dev/null); lscheme="${lscheme:-$default_scheme}"
+        ltaddr=$(uci -q get "minigate.${lsec}.target_addr" 2>/dev/null); ltaddr="${ltaddr:-$default_taddr}"
+        ltport=$(uci -q get "minigate.${lsec}.target_port" 2>/dev/null); ltport="${ltport:-$default_tport}"
+        ltpath=$(uci -q get "minigate.${lsec}.target_path" 2>/dev/null)
+        lverify=$(uci -q get "minigate.${lsec}.target_ssl_verify" 2>/dev/null); lverify="${lverify:-$default_ssl_verify}"
+        lsni=$(uci -q get "minigate.${lsec}.target_sni" 2>/dev/null); lsni="${lsni:-$default_sni}"
+        lws=$(uci -q get "minigate.${lsec}.websocket" 2>/dev/null); lws="${lws:-$default_ws}"
+        [ -n "$ltaddr" ] && is_valid_port "$ltport" || continue
+        if [ -n "$ltpath" ] && printf '%s' "$ltpath" | grep -Eq '[;\{\}[:space:]"'"'"']'; then
+            warn "路径路由 ${lsec} 的 target_path 含非法字符，已忽略重写"
+            ltpath=""
+        fi
+        echo "    location ${op}${lpath} {" >> "$conf"
+        write_upstream_directives "$conf" "$lscheme" "$ltaddr" "$ltport" "$ltpath" "$lverify" "$lsni" "$lws" \
+            "$cto" "$rto" "$sto" "$buf" "$rbuf" "$req_headers"
+        echo "    }" >> "$conf"
+    done
+}
+
+# 写一个完整的 server block（带 proxy_pass/grpc_pass），保持位置参数向后兼容
 write_server() {
     local conf="$1" domain="$2" lport="$3" taddr="$4" tport="$5" ssl="$6" h2="$7" ws="$8" h2s="$9"
     shift 9
     local ipv6_listen="${1:-0}"
     local mux="${2:-0}"
 
-    log "生成: $domain:${lport} -> ${taddr}:${tport} (ipv6=$ipv6_listen)"
+    local scheme="${SITE_SCHEME:-http}"
+    local server_names="$domain"
+    [ -n "$SITE_ALIASES" ] && server_names="${domain} ${SITE_ALIASES}"
 
-    local ll="listen ${lport}"; local ll6=""; local ex=""
+    log "生成: $domain:${lport} -> ${scheme}://${taddr}:${tport} (ipv6=$ipv6_listen)"
+
+    local ll="listen ${lport}" ll6="" ex=""
     if [ "$mux" = "1" ]; then
         ll="listen unix:${SOCKET_DIR}/https_${lport}.sock ssl proxy_protocol"
     elif [ "$ssl" = "1" ]; then
@@ -344,8 +1129,8 @@ write_server() {
         [ "$ssl" = "1" ] && ll6="${ll6} ssl"
     fi
 
-    # HTTPS 模式自动启用 HTTP/2
-    if [ "$ssl" = "1" ]; then
+    # HTTPS 模式按每站点 http2 开关启用 HTTP/2（默认开启）
+    if [ "$ssl" = "1" ] && [ "${h2:-1}" != "0" ]; then
         if [ "$h2s" = "new" ]; then
             ex="    http2 on;"
         else
@@ -360,46 +1145,114 @@ server {
 SEOF
     [ -n "$ll6" ] && echo "    ${ll6};" >> "$conf"
     cat >> "$conf" <<SEOF
-    server_name ${domain};
-${ex}
+    server_name ${server_names};
 SEOF
-    write_geo_guard "$conf"
+    [ -n "$ex" ] && echo "$ex" >> "$conf"
+
+    write_site_access_guard "$conf"
+
     if [ "$ssl" = "1" ]; then
-        local cp=$(find_cert "$domain")
-        if [ -n "$cp" ]; then
+        local cp="$SITE_CERT_DIR" cenv="${SITE_CERT_ENV:-prod}"
+        if [ -z "$cp" ]; then
+            local mres
+            if mres=$(match_cert "$domain" "$SITE_CERT_MODE" "$SITE_CERT_ID"); then
+                cp=$(printf '%s' "$mres" | cut -f1)
+                cenv=$(printf '%s' "$mres" | cut -f2)
+            fi
+        fi
+        if [ -n "$cp" ] && [ -f "${cp}/fullchain.pem" ] && [ -f "${cp}/key.pem" ]; then
             cat >> "$conf" <<SEOF
     ssl_certificate ${cp}/fullchain.pem;
     ssl_certificate_key ${cp}/key.pem;
-    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 SEOF
+            # HSTS 可选（0关闭 / 1仅本域 / 2含子域）；Staging 测试证书强制禁止 HSTS
+            if [ "${SITE_HSTS:-0}" = "1" ] || [ "${SITE_HSTS:-0}" = "2" ]; then
+                if [ "$cenv" = "staging" ] || [ "$cp" = "$DEFAULT_CERT_DIR" ]; then
+                    warn "${domain} 使用测试或占位证书，已强制禁用 HSTS"
+                elif [ "$SITE_HSTS" = "2" ]; then
+                    echo '    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;' >> "$conf"
+                else
+                    echo '    add_header Strict-Transport-Security "max-age=31536000" always;' >> "$conf"
+                fi
+            fi
         else
-            warn "${domain} 没有可用证书，HTTPS 访问会失败；请先在「SSL 证书」页签发"
+            # 兜底：若直接通过旧接口调用 write_server 且无证书，使用占位自签证书防止残缺 ssl 块
+            ensure_default_cert
+            cat >> "$conf" <<SEOF
+    ssl_certificate ${DEFAULT_CERT_DIR}/fullchain.pem;
+    ssl_certificate_key ${DEFAULT_CERT_DIR}/key.pem;
+SEOF
         fi
     fi
 
-    # 判断目标地址是否为 IPv6
-    local target_host="$taddr"
-    echo "$taddr" | grep -q ':' && target_host="[${taddr}]"
+    # 站点级上传体积限制
+    if [ -n "$SITE_MAX_BODY" ] && is_valid_size "$SITE_MAX_BODY"; then
+        echo "    client_max_body_size ${SITE_MAX_BODY};" >> "$conf"
+    fi
 
-    cat >> "$conf" <<SEOF
-    location / {
-        # 拒绝直接 IP 访问（非域名）
-        if (\$host ~* "^\d+\.\d+\.\d+\.\d+") {
-            return 444;
-        }
-        proxy_pass http://${target_host}:${tport};
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$minigate_client_addr;
-        proxy_set_header X-Forwarded-For \$minigate_client_addr;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1;
-        proxy_read_timeout 300s;
-        proxy_buffering off;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection \$minigate_connection_upgrade;
+    # 禁止搜索引擎收录
+    if [ "${SITE_NOINDEX:-0}" = "1" ]; then
+        echo '    add_header X-Robots-Tag "noindex, nofollow, noarchive" always;' >> "$conf"
+    fi
+
+    # 站点级自定义响应头（放 server 级避免在 location 中覆盖 HSTS / X-Robots-Tag）
+    if [ -n "$SITE_RESP_HEADERS" ]; then
+        printf '%s\n' "$SITE_RESP_HEADERS" | while IFS= read -r hdr; do
+            [ -n "$hdr" ] || continue
+            emit_safe_header "$conf" "add_header" "$hdr" "always"
+        done
+    fi
+
+    # HTTP Basic Auth
+    if [ "${SITE_AUTH_ENABLED:-0}" = "1" ] && is_safe_id "$SITE_SEC"; then
+        local htfile="${AUTH_DIR}/${SITE_SEC}.htpasswd"
+        if [ -f "$htfile" ]; then
+            local realm
+            realm=$(printf '%s' "${SITE_AUTH_REALM:-Restricted}" | tr -d '";{}\r\n\\')
+            [ -n "$realm" ] || realm="Restricted"
+            cat >> "$conf" <<SEOF
+    auth_basic "${realm}";
+    auth_basic_user_file ${htfile};
+SEOF
+        else
+            warn "${domain} 已启用基础认证但缺少密码文件 ${htfile}"
+        fi
+    fi
+
+    # 可选自定义 Nginx 片段
+    if [ "${SITE_EXTRA_CONF:-0}" = "1" ] && is_safe_id "$SITE_SEC"; then
+        local incfile="${CUSTOM_CONF_DIR}/${SITE_SEC}.inc"
+        if [ -f "$incfile" ]; then
+            echo "    include ${incfile};" >> "$conf"
+        else
+            warn "${domain} 已启用自定义片段但文件不存在：${incfile}"
+        fi
+    fi
+
+    local rto="${SITE_READ_TIMEOUT:-300s}"
+    # 自定义多路径路由（在默认 location / 之前输出）
+    write_proxy_locations "$conf" "$SITE_SEC" "$scheme" "$taddr" "$tport" \
+        "$SITE_SSL_VERIFY" "$SITE_SNI" "$ws" "$SITE_CONNECT_TIMEOUT" \
+        "$rto" "$SITE_SEND_TIMEOUT" "$SITE_BUFFERING" "$SITE_REQ_BUFFERING" "$SITE_REQ_HEADERS"
+
+    echo "    location / {" >> "$conf"
+    write_upstream_directives "$conf" "$scheme" "$taddr" "$tport" "" \
+        "$SITE_SSL_VERIFY" "$SITE_SNI" "$ws" "$SITE_CONNECT_TIMEOUT" \
+        "$rto" "$SITE_SEND_TIMEOUT" "$SITE_BUFFERING" "$SITE_REQ_BUFFERING" "$SITE_REQ_HEADERS"
+    cat >> "$conf" <<'SEOF'
     }
 }
 SEOF
+}
+
+# === 端口协议冲突与重复 (domain, port) 冲突检测 ===
+
+port_mode_label() {
+    case "$1" in
+        http) echo "HTTP" ;;
+        https) echo "HTTPS" ;;
+        *) echo "HTTPS（含 HTTP 跳转）" ;;
+    esac
 }
 
 # 同一端口只能用于一种协议：明文 HTTP、HTTPS，或 HTTPS + HTTP 跳转（stream 分流）。
@@ -416,18 +1269,40 @@ claim_port() {
     echo "$mode" > "$file"
 }
 
-port_mode_label() {
-    case "$1" in
-        http) echo "HTTP" ;;
-        https) echo "HTTPS" ;;
-        *) echo "HTTPS（含 HTTP 跳转）" ;;
-    esac
+claim_domain_port() {
+    local domain="$1" lport="$2" label="${3:-$domain}" key file existing
+    key=$(printf '%s_%s' "$(lower_str "$domain")" "$lport" | tr -c 'A-Za-z0-9._-' '_')
+    file="${GEN_TMP}/dp_${key}"
+    if [ -f "$file" ]; then
+        existing=$(cat "$file")
+        warn "跳过 ${domain}:${lport}：与已生效规则（${existing}）存在重复域名与端口冲突"
+        return 1
+    fi
+    printf '%s\n' "$label" > "$file"
+    return 0
 }
 
-# 生成一条站点规则；返回非 0 表示因端口冲突被跳过
+record_lan_domain() {
+    local d="$1"
+    [ -n "$GEN_TMP" ] || return 0
+    is_concrete_domain "$d" && printf '%s\n' "$(lower_str "$d")" >> "${GEN_TMP}/lan_domains"
+}
+
+# 生成一条站点规则；返回非 0 表示因无证书、重复冲突或端口协议冲突被跳过
 add_site() {
     local domain="$1" lport="$2" taddr="$3" tport="$4" ssl="$5" h2s="$6" ipv6_listen="$7" http_redirect="$8"
-    local mux=0 mode=http conf
+    local h2="${9:-1}" ws="${10:-1}"
+    local mux=0 mode=http conf mres cdir cenv cid mtype
+
+    if ! is_valid_domain "$domain"; then
+        warn "跳过非法域名：${domain}"
+        return 1
+    fi
+    if ! is_valid_port "$lport" || ! is_valid_port "$tport"; then
+        warn "跳过 ${domain}：监听端口或上游端口无效"
+        return 1
+    fi
+
     if [ "$ssl" = "1" ]; then
         mode=https
         if [ "$http_redirect" = "1" ]; then
@@ -435,22 +1310,201 @@ add_site() {
             mode=mux
         fi
     fi
+
+    # 重复 (domain, listen_port) 检测
+    claim_domain_port "$domain" "$lport" "${SITE_SEC:-$domain}" || return 1
+
+    # 过滤有效且不冲突的别名
+    local filtered_aliases="" al
+    for al in $SITE_ALIASES; do
+        [ -n "$al" ] || continue
+        [ "$(lower_str "$al")" = "$(lower_str "$domain")" ] && continue
+        if ! is_valid_domain "$al"; then
+            warn "${domain} 忽略非法别名：${al}"
+            continue
+        fi
+        if claim_domain_port "$al" "$lport" "${SITE_SEC:-$domain}"; then
+            filtered_aliases="${filtered_aliases:+${filtered_aliases} }${al}"
+        fi
+    done
+    SITE_ALIASES="$filtered_aliases"
+
+    # 证书匹配与无证书防护：
+    # v2 config proxy 规则在 ssl=1 且无证书时严格跳过（不占端口、不生成残缺 SSL 块）；
+    # 旧版未迁移 subproxy 兼容路径先检查端口冲突，缺证书时告警并以占位证书兜底避免残缺 SSL 块。
+    if [ "$ssl" = "1" ] && [ "$SITE_LEGACY_SUB" != "1" ]; then
+        if mres=$(match_cert "$domain" "$SITE_CERT_MODE" "$SITE_CERT_ID"); then
+            cdir=$(printf '%s' "$mres" | cut -f1)
+            cenv=$(printf '%s' "$mres" | cut -f2)
+            cid=$(printf '%s' "$mres" | cut -f3)
+            mtype=$(printf '%s' "$mres" | cut -f4)
+            SITE_CERT_DIR="$cdir"
+            SITE_CERT_ENV="$cenv"
+            if [ "$mtype" = "manual_mismatch" ]; then
+                warn "${domain} 手动绑定的证书（${cid}）SAN 未覆盖该域名，浏览器可能提示证书不匹配"
+            fi
+        else
+            if [ "$SITE_CERT_MODE" = "manual" ] && [ -n "$SITE_CERT_ID" ]; then
+                warn "${domain} 没有可用证书（手动指定的证书 ${SITE_CERT_ID} 不存在），已跳过该 HTTPS 站点"
+            else
+                warn "${domain} 没有可用证书，已跳过该 HTTPS 站点；请先在「SSL 证书」页签发"
+            fi
+            return 1
+        fi
+    fi
+
     claim_port "$lport" "$mode" "$domain" || return 1
+
+    if [ "$ssl" = "1" ] && [ "$SITE_LEGACY_SUB" = "1" ]; then
+        if mres=$(match_cert "$domain" "auto" ""); then
+            SITE_CERT_DIR=$(printf '%s' "$mres" | cut -f1)
+            SITE_CERT_ENV=$(printf '%s' "$mres" | cut -f2)
+        else
+            warn "${domain} 没有可用证书，HTTPS 访问会失败；请先在「SSL 证书」页签发"
+            ensure_default_cert
+            SITE_CERT_DIR="$DEFAULT_CERT_DIR"
+            SITE_CERT_ENV="staging"
+        fi
+    fi
+
     if [ "$mux" = "1" ]; then
         ensure_stream_server "$lport" "$ipv6_listen"
         ensure_default_server "$lport" "0" "$h2s" "$ipv6_listen" "1"
     fi
     ensure_default_server "$lport" "$ssl" "$h2s" "$ipv6_listen" "$mux"
+
     SITE_INDEX=$((SITE_INDEX + 1))
     conf="${SITES_DIR}/site_${SITE_INDEX}.conf"
     : > "$conf"
-    write_server "$conf" "$domain" "$lport" "$taddr" "$tport" "$ssl" "1" "1" "$h2s" "$ipv6_listen" "$mux"
-    [ "$mux" = "1" ] && write_redirect_server "$conf" "$domain" "$lport"
+    write_server "$conf" "$domain" "$lport" "$taddr" "$tport" "$ssl" "$h2" "$ws" "$h2s" "$ipv6_listen" "$mux"
+    [ "$mux" = "1" ] && write_redirect_server "$conf" "$domain" "$lport" "$SITE_ALIASES"
+
+    if [ -n "$GEN_TMP" ] && [ -n "$SITE_SEC" ]; then
+        printf '%s\t%s\t%s\n' "$SITE_SEC" "$conf" "$lport" >> "${GEN_TMP}/site_map"
+    fi
+
+    # 记录允许局域网直连的域名（排除通配符与站点 lan_dns='0'）
+    if [ "${SITE_LAN_DNS:-inherit}" != "0" ]; then
+        record_lan_domain "$domain"
+        for al in $SITE_ALIASES; do
+            record_lan_domain "$al"
+        done
+    fi
     return 0
 }
 
 wildcard_key() {
     printf '%s' "$1" | tr -c 'A-Za-z0-9.-' '_'
+}
+
+# 读取一条 v2 config proxy 的全部字段到 SITE_* 上下文
+load_proxy_site_ctx() {
+    local sec="$1" global_redirect="$2" global_rto="$3"
+    local val norm
+    reset_site_ctx
+    SITE_SEC="$sec"
+    SITE_ALIASES=$(uci_get_tokens "minigate.${sec}.aliases")
+
+    val=$(uci -q get "minigate.${sec}.target_scheme" 2>/dev/null)
+    case "$val" in http|https|grpc|grpcs) SITE_SCHEME="$val" ;; *) SITE_SCHEME="http" ;; esac
+
+    val=$(uci -q get "minigate.${sec}.target_ssl_verify" 2>/dev/null)
+    SITE_SSL_VERIFY="${val:-0}"
+
+    SITE_SNI=$(uci -q get "minigate.${sec}.target_sni" 2>/dev/null)
+
+    val=$(uci -q get "minigate.${sec}.cert_mode" 2>/dev/null)
+    case "$val" in manual) SITE_CERT_MODE="manual" ;; *) SITE_CERT_MODE="auto" ;; esac
+    SITE_CERT_ID=$(uci -q get "minigate.${sec}.cert_id" 2>/dev/null)
+
+    val=$(uci -q get "minigate.${sec}.hsts" 2>/dev/null)
+    case "$val" in 1|2) SITE_HSTS="$val" ;; *) SITE_HSTS="0" ;; esac
+
+    val=$(uci -q get "minigate.${sec}.access_mode" 2>/dev/null)
+    case "$val" in
+        public|lan_only|geo|inherit) SITE_ACCESS_MODE="$val" ;;
+        *) SITE_ACCESS_MODE="inherit" ;;
+    esac
+
+    case "$SITE_ACCESS_MODE" in
+        public)
+            SITE_GEO_VAR=""
+            ;;
+        lan_only)
+            SITE_GEO_VAR=$(register_lan_geo)
+            ;;
+        geo)
+            SITE_GEO_VAR=$(register_geo_set "$(uci_get_tokens "minigate.${sec}.access_regions")")
+            ;;
+        inherit)
+            SITE_GEO_VAR=""
+            ;;
+    esac
+
+    SITE_ALLOW_VAR=$(register_ip_acl allow "$(uci_get_tokens "minigate.${sec}.allow_ip")")
+    SITE_DENY_VAR=$(register_ip_acl deny "$(uci_get_tokens "minigate.${sec}.deny_ip")")
+
+    val=$(uci -q get "minigate.${sec}.max_body_size" 2>/dev/null)
+    [ -n "$val" ] && is_valid_size "$val" && SITE_MAX_BODY="$val"
+
+    val=$(uci -q get "minigate.${sec}.connect_timeout" 2>/dev/null)
+    if norm=$(normalize_timeout "$val" 2>/dev/null); then SITE_CONNECT_TIMEOUT="$norm"; fi
+
+    val=$(uci -q get "minigate.${sec}.read_timeout" 2>/dev/null)
+    if norm=$(normalize_timeout "$val" 2>/dev/null); then
+        SITE_READ_TIMEOUT="$norm"
+    else
+        SITE_READ_TIMEOUT="$global_rto"
+    fi
+
+    val=$(uci -q get "minigate.${sec}.send_timeout" 2>/dev/null)
+    if norm=$(normalize_timeout "$val" 2>/dev/null); then SITE_SEND_TIMEOUT="$norm"; fi
+
+    val=$(uci -q get "minigate.${sec}.buffering" 2>/dev/null)
+    SITE_BUFFERING="${val:-0}"
+
+    val=$(uci -q get "minigate.${sec}.request_buffering" 2>/dev/null)
+    case "$val" in 0|1) SITE_REQ_BUFFERING="$val" ;; *) SITE_REQ_BUFFERING="" ;; esac
+
+    val=$(uci -q get "minigate.${sec}.auth_enabled" 2>/dev/null)
+    SITE_AUTH_ENABLED="${val:-0}"
+    val=$(uci -q get "minigate.${sec}.auth_realm" 2>/dev/null)
+    SITE_AUTH_REALM="${val:-Restricted}"
+
+    val=$(uci -q get "minigate.${sec}.noindex" 2>/dev/null)
+    SITE_NOINDEX="${val:-0}"
+
+    val=$(uci -q get "minigate.${sec}.extra_conf_enabled" 2>/dev/null)
+    SITE_EXTRA_CONF="${val:-0}"
+
+    val=$(uci -q get "minigate.${sec}.lan_dns" 2>/dev/null)
+    case "$val" in 0|1|inherit) SITE_LAN_DNS="$val" ;; *) SITE_LAN_DNS="inherit" ;; esac
+
+    SITE_REQ_HEADERS=$(uci_get_list "minigate.${sec}.custom_req_header")
+    SITE_RESP_HEADERS=$(uci_get_list "minigate.${sec}.custom_resp_header")
+}
+
+resolve_site_redirect() {
+    local sec="$1" global_redirect="$2" val
+    val=$(uci -q get "minigate.${sec}.http_redirect" 2>/dev/null)
+    case "$val" in
+        1) echo "1" ;;
+        0) echo "0" ;;
+        *) echo "$global_redirect" ;;
+    esac
+}
+
+write_lan_domains_list() {
+    local tmp
+    mkdir -p "$(dirname "$LAN_DOMAINS_FILE")" 2>/dev/null || return 0
+    tmp="${LAN_DOMAINS_FILE}.$$"
+    if [ -n "$GEN_TMP" ] && [ -f "${GEN_TMP}/lan_domains" ]; then
+        sort -u "${GEN_TMP}/lan_domains" > "$tmp" 2>/dev/null || : > "$tmp"
+    else
+        : > "$tmp"
+    fi
+    mv -f "$tmp" "$LAN_DOMAINS_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    printf '%s\n' "$SITES_DIR" > "${LAN_DOMAINS_FILE}.src" 2>/dev/null || true
 }
 
 generate_sites() {
@@ -462,61 +1516,82 @@ generate_sites() {
     mkdir -p "$SITES_DIR" "$STREAMS_DIR" "$SOCKET_DIR"
     rm -f "$SITES_DIR"/*.conf
     rm -f "$STREAMS_DIR"/*.conf
-    local h2s=$(check_h2)
-    local ipv6_listen=$(get_ipv6_listen)
-    local http_redirect=$(get_http_redirect)
+    : > "${GEN_TMP}/lan_domains"
+
+    local h2s ipv6_listen global_redirect global_rto
+    h2s=$(check_h2)
+    ipv6_listen=$(get_ipv6_listen)
+    global_redirect=$(get_http_redirect)
+    global_rto=$(get_default_read_timeout)
     SITE_INDEX=0
 
-    # === 通配符域名设置 (proxy_wildcard sections) ===
-    local wc_sections=$(uci -q show minigate | grep '=proxy_wildcard$' | cut -d. -f2 | cut -d= -f1)
+    # === 兼容旧版通配符域名设置 (proxy_wildcard sections，仅在未迁移沙箱中存在) ===
+    local wc_sections sec
+    wc_sections=$(uci -q show minigate 2>/dev/null | grep '=proxy_wildcard$' | cut -d. -f2 | cut -d= -f1)
     for sec in $wc_sections; do
-        local enabled=$(uci -q get minigate.${sec}.enabled)
+        local enabled domain lport ssl base
+        enabled=$(uci -q get "minigate.${sec}.enabled" 2>/dev/null)
         [ "$enabled" = "1" ] || continue
-        local domain=$(uci -q get minigate.${sec}.domain)
+        domain=$(uci -q get "minigate.${sec}.domain" 2>/dev/null)
         [ -z "$domain" ] && continue
-        local lport=$(uci -q get minigate.${sec}.listen_port); lport=${lport:-443}
-        local ssl=$(uci -q get minigate.${sec}.ssl); ssl=${ssl:-0}
-        local base=$(echo "$domain" | sed 's/^\*\.//')
+        lport=$(uci -q get "minigate.${sec}.listen_port" 2>/dev/null); lport="${lport:-443}"
+        ssl=$(uci -q get "minigate.${sec}.ssl" 2>/dev/null); ssl="${ssl:-0}"
+        base=$(echo "$domain" | sed 's/^\*\.//')
         echo "${lport}|${ssl}" > "${GEN_TMP}/wildcard_$(wildcard_key "$base")"
         log "通配符: $domain (端口:$lport https:$ssl ipv6:$ipv6_listen)"
     done
 
-    # === 非通配符代理规则 (proxy sections) ===
-    local sections=$(uci -q show minigate | grep '=proxy$' | cut -d. -f2 | cut -d= -f1)
+    # === 统一 v2 代理规则 (config proxy sections) ===
+    local sections
+    sections=$(uci -q show minigate 2>/dev/null | grep '=proxy$' | cut -d. -f2 | cut -d= -f1)
     for sec in $sections; do
-        local enabled=$(uci -q get minigate.${sec}.enabled)
+        local enabled domain lport taddr tport ssl site_redir h2 ws
+        enabled=$(uci -q get "minigate.${sec}.enabled" 2>/dev/null)
         [ "$enabled" = "1" ] || continue
-        local domain=$(uci -q get minigate.${sec}.domain)
-        local lport=$(uci -q get minigate.${sec}.listen_port); lport=${lport:-443}
-        local taddr=$(uci -q get minigate.${sec}.target_addr)
-        local tport=$(uci -q get minigate.${sec}.target_port); tport=${tport:-80}
-        local ssl=$(uci -q get minigate.${sec}.ssl); ssl=${ssl:-1}
+        domain=$(uci -q get "minigate.${sec}.domain" 2>/dev/null)
+        lport=$(uci -q get "minigate.${sec}.listen_port" 2>/dev/null); lport="${lport:-443}"
+        taddr=$(uci -q get "minigate.${sec}.target_addr" 2>/dev/null)
+        tport=$(uci -q get "minigate.${sec}.target_port" 2>/dev/null); tport="${tport:-80}"
+        ssl=$(uci -q get "minigate.${sec}.ssl" 2>/dev/null); ssl="${ssl:-1}"
+        h2=$(uci -q get "minigate.${sec}.http2" 2>/dev/null); h2="${h2:-1}"
+        ws=$(uci -q get "minigate.${sec}.websocket" 2>/dev/null); ws="${ws:-1}"
         [ -z "$domain" ] || [ -z "$taddr" ] && continue
-        add_site "$domain" "$lport" "$taddr" "$tport" "$ssl" "$h2s" "$ipv6_listen" "$http_redirect"
+        site_redir=$(resolve_site_redirect "$sec" "$global_redirect")
+        load_proxy_site_ctx "$sec" "$global_redirect" "$global_rto"
+        add_site "$domain" "$lport" "$taddr" "$tport" "$ssl" "$h2s" "$ipv6_listen" "$site_redir" "$h2" "$ws"
     done
 
-    # === 子域名规则：继承通配符主域名设置；主域名未启用时整组不生效 ===
-    local subs=$(uci -q show minigate | grep '=subproxy$' | cut -d. -f2 | cut -d= -f1)
+    # === 兼容旧版子域名规则 (subproxy sections，仅在未迁移沙箱中存在) ===
+    local subs
+    subs=$(uci -q show minigate 2>/dev/null | grep '=subproxy$' | cut -d. -f2 | cut -d= -f1)
     for sec in $subs; do
-        local enabled=$(uci -q get minigate.${sec}.enabled)
+        local enabled parent prefix taddr tport domain parent_conf settings lport ssl
+        enabled=$(uci -q get "minigate.${sec}.enabled" 2>/dev/null)
         [ "${enabled:-1}" = "1" ] || continue
-        local parent=$(uci -q get minigate.${sec}.parent_domain)
-        local prefix=$(uci -q get minigate.${sec}.prefix)
-        local taddr=$(uci -q get minigate.${sec}.target_addr)
-        local tport=$(uci -q get minigate.${sec}.target_port); tport=${tport:-80}
+        parent=$(uci -q get "minigate.${sec}.parent_domain" 2>/dev/null)
+        prefix=$(uci -q get "minigate.${sec}.prefix" 2>/dev/null)
+        taddr=$(uci -q get "minigate.${sec}.target_addr" 2>/dev/null)
+        tport=$(uci -q get "minigate.${sec}.target_port" 2>/dev/null); tport="${tport:-80}"
         [ -z "$parent" ] || [ -z "$prefix" ] || [ -z "$taddr" ] && continue
 
-        local domain="${prefix}.${parent}"
-        local parent_conf="${GEN_TMP}/wildcard_$(wildcard_key "$parent")"
+        domain="${prefix}.${parent}"
+        parent_conf="${GEN_TMP}/wildcard_$(wildcard_key "$parent")"
         if [ ! -f "$parent_conf" ]; then
             warn "跳过 ${domain}：通配符主域名 *.${parent} 未启用或不存在"
             continue
         fi
-        local settings=$(cat "$parent_conf")
-        local lport=${settings%%|*}
-        local ssl=${settings#*|}
-        add_site "$domain" "$lport" "$taddr" "$tport" "$ssl" "$h2s" "$ipv6_listen" "$http_redirect"
+        settings=$(cat "$parent_conf")
+        lport="${settings%%|*}"
+        ssl="${settings#*|}"
+        reset_site_ctx
+        SITE_SEC="$sec"
+        SITE_READ_TIMEOUT="$global_rto"
+        SITE_LEGACY_SUB="1"
+        add_site "$domain" "$lport" "$taddr" "$tport" "$ssl" "$h2s" "$ipv6_listen" "$global_redirect" "1" "1"
     done
+
+    reset_site_ctx
+    write_lan_domains_list
 
     if [ "$own_tmp" = "1" ]; then
         rm -rf "$GEN_TMP"
@@ -529,27 +1604,40 @@ generate_sites() {
 # 内网设备把本机反代的域名直接解析到 LAN 地址：不依赖公网 IP、回流 NAT 和上游 DNS 缓存，
 # 流量留在局域网内，也不会进入代理。公网解析仍由 DDNS 维护。
 
-is_ipv4() {
-    printf '%s\n' "$1" | awk -F. '
-        NF != 4 { exit 1 }
-        { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i > 255) exit 1 }
-    '
-}
-
 # 手动指定优先；留空时取 LAN 接口 IPv4，再退回 network.lan.ipaddr（可能是列表或带 /前缀）
 get_lan_ip() {
     local ip
-    ip=$(uci -q get minigate.global.lan_ip)
+    ip=$(uci -q get minigate.global.lan_ip 2>/dev/null || true)
     [ -n "$ip" ] || ip=$(ubus call network.interface.lan status 2>/dev/null | \
-        jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
-    [ -n "$ip" ] || ip=$(uci -q get network.lan.ipaddr)
+        jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null || true)
+    [ -n "$ip" ] || ip=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
     ip=${ip%% *}
     ip=${ip%%/*}
     is_ipv4 "$ip" && echo "$ip"
 }
 
-# 以生成的站点配置为准，只取实际由 nginx 提供的具体域名（跳过默认站点 _ 和通配符）
+get_lan_ip6() {
+    local ip6
+    ip6=$(uci -q get minigate.global.lan_ip6 2>/dev/null || true)
+    ip6=${ip6%% *}
+    ip6=${ip6%%/*}
+    [ -n "$ip6" ] && is_ipv6 "$ip6" && echo "$ip6"
+}
+
+# 优先读取 generate_sites 生成的 lan_domains.list（支持站点级 lan_dns='0' 排除）；
+# 未生成清单或 SITES_DIR 不匹配时回退扫描 sites/*.conf 以兼容独立调用与单测。
 list_site_domains() {
+    local use_list=0
+    if [ -f "$LAN_DOMAINS_FILE" ]; then
+        if [ ! -f "${LAN_DOMAINS_FILE}.src" ] || \
+           [ "$(cat "${LAN_DOMAINS_FILE}.src" 2>/dev/null)" = "$SITES_DIR" ]; then
+            use_list=1
+        fi
+    fi
+    if [ "$use_list" = "1" ]; then
+        grep -E '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' "$LAN_DOMAINS_FILE" 2>/dev/null | sort -u
+        return 0
+    fi
     cat "$SITES_DIR"/*.conf 2>/dev/null | \
         sed -n 's/^[[:space:]]*server_name[[:space:]]\{1,\}\([^;]*\);.*/\1/p' | \
         tr ' ' '\n' | grep -E '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' | sort -u
@@ -575,8 +1663,8 @@ remove_lan_hosts() {
 
 # 内容未变时不重载 dnsmasq，避免每次保存都清空整个 DNS 缓存
 sync_lan_hosts() {
-    local ip domains domain content
-    if [ "$(uci -q get minigate.global.lan_dns)" != "1" ]; then
+    local ip ip6 domains domain content
+    if [ "$(uci -q get minigate.global.lan_dns 2>/dev/null || true)" != "1" ]; then
         remove_lan_hosts
         return 0
     fi
@@ -587,6 +1675,7 @@ sync_lan_hosts() {
         remove_lan_hosts
         return 0
     fi
+    ip6=$(get_lan_ip6 || true)
     domains=$(list_site_domains)
     if [ -z "$domains" ]; then
         remove_lan_hosts
@@ -597,6 +1686,10 @@ sync_lan_hosts() {
     for domain in $domains; do
         content="${content}
 ${ip} ${domain}"
+        if [ -n "$ip6" ]; then
+            content="${content}
+${ip6} ${domain}"
+        fi
     done
     [ -f "$LAN_HOSTS_FILE" ] && [ "$(cat "$LAN_HOSTS_FILE")" = "$content" ] && return 0
 
@@ -605,8 +1698,14 @@ ${ip} ${domain}"
         return 1
     }
     reload_dnsmasq_hosts
-    log "局域网直连解析 -> ${ip}: $(echo $domains)"
+    if [ -n "$ip6" ]; then
+        log "局域网直连解析 -> ${ip} / ${ip6}: $(echo $domains)"
+    else
+        log "局域网直连解析 -> ${ip}: $(echo $domains)"
+    fi
 }
+
+# === 配置快照与原子准备 ===
 
 # 保存当前配置，生成或检查失败时恢复，磁盘上始终保留最后一份可用配置
 snapshot_config() {
@@ -615,6 +1714,8 @@ snapshot_config() {
     cp -p "$SITES_DIR"/*.conf "$dir/sites/" 2>/dev/null
     cp -p "$STREAMS_DIR"/*.conf "$dir/streams/" 2>/dev/null
     [ -f "$NGINX_CONF" ] && cp -p "$NGINX_CONF" "$dir/main.conf"
+    [ -f "$LAN_DOMAINS_FILE" ] && cp -p "$LAN_DOMAINS_FILE" "$dir/lan_domains.list"
+    [ -f "${LAN_DOMAINS_FILE}.src" ] && cp -p "${LAN_DOMAINS_FILE}.src" "$dir/lan_domains.list.src"
     return 0
 }
 
@@ -627,6 +1728,12 @@ restore_config() {
         cp -p "$dir/main.conf" "$NGINX_CONF"
     else
         rm -f "$NGINX_CONF"
+    fi
+    if [ -f "$dir/lan_domains.list" ]; then
+        cp -p "$dir/lan_domains.list" "$LAN_DOMAINS_FILE"
+        [ -f "$dir/lan_domains.list.src" ] && cp -p "$dir/lan_domains.list.src" "${LAN_DOMAINS_FILE}.src"
+    else
+        rm -f "$LAN_DOMAINS_FILE" "${LAN_DOMAINS_FILE}.src" 2>/dev/null
     fi
 }
 
@@ -659,6 +1766,8 @@ prepare_config() {
     return "$rc"
 }
 
+# === 进程管理与生命周期 ===
+
 nginx_pid() {
     local pid
     pid=$(cat "$PID_FILE" 2>/dev/null)
@@ -688,9 +1797,19 @@ apply_config() {
     fi
 }
 
+do_start() {
+    [ "$(uci -q get minigate.global.enabled 2>/dev/null)" = "1" ] || return 0
+    local old_stream=0
+    lock_proxy
+    grep -q '^stream {' "$NGINX_CONF" 2>/dev/null && old_stream=1
+    prepare_config || return 1
+    apply_config "$old_stream" || return 1
+    sync_lan_hosts
+}
+
 do_reload() {
     local old_stream=0
-    [ "$(uci -q get minigate.global.enabled)" = "1" ] || return 0
+    [ "$(uci -q get minigate.global.enabled 2>/dev/null)" = "1" ] || return 0
     lock_proxy
     grep -q '^stream {' "$NGINX_CONF" 2>/dev/null && old_stream=1
     prepare_config || return 1
@@ -711,19 +1830,477 @@ do_stop() {
     write_status stopped "反向代理已停止"
 }
 
+do_status() {
+    local pid running=0 sites=0 stream=0
+    if pid=$(nginx_pid 2>/dev/null); then
+        running=1
+    else
+        pid=""
+    fi
+    sites=$(ls "$SITES_DIR"/site_*.conf 2>/dev/null | wc -l | tr -d ' ')
+    grep -q '^stream {' "$NGINX_CONF" 2>/dev/null && stream=1
+    printf 'running=%s\n' "$running"
+    printf 'pid=%s\n' "$pid"
+    printf 'sites=%s\n' "$sites"
+    printf 'stream=%s\n' "$stream"
+    [ -f "$STATUS_FILE" ] && cat "$STATUS_FILE"
+    return 0
+}
+
+# === 日志轮转与 login_guard 协同 ===
+
+notify_login_guard_usr1() {
+    local p pid ppid cmd pcmd
+    for p in /proc/[0-9]*; do
+        [ -r "$p/cmdline" ] || continue
+        cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
+        case "$cmd" in
+            *login_guard.sh*run*)
+                pid="${p#/proc/}"
+                ppid=$(awk '/^PPid:/ { print $2 }' "$p/status" 2>/dev/null)
+                if [ -n "$ppid" ] && [ -r "/proc/${ppid}/cmdline" ]; then
+                    pcmd=$(tr '\0' ' ' < "/proc/${ppid}/cmdline" 2>/dev/null)
+                    case "$pcmd" in
+                        *login_guard.sh*run*) continue ;;
+                    esac
+                fi
+                kill -USR1 "$pid" 2>/dev/null || true
+                ;;
+        esac
+    done
+    return 0
+}
+
 # /var/log 在内存中且 nginx 不会自行轮转。访问日志保留最近记录到 .1 后原地清空：
-# nginx 以追加方式继续写入，登录防护的 tail -f 从头读取新内容，不会重放旧记录。
+# nginx 以追加方式继续写入，登录防护收到 USR1 后重开监听，不会漏检或重放旧记录。
 trim_logs() {
     local log_file
     if [ -f "$ACCESS_LOG" ] && [ "$(wc -c < "$ACCESS_LOG")" -gt "$ACCESS_LOG_MAX" ]; then
         tail -n 1000 "$ACCESS_LOG" > "${ACCESS_LOG}.1.tmp" && mv -f "${ACCESS_LOG}.1.tmp" "${ACCESS_LOG}.1"
         : > "$ACCESS_LOG"
+        notify_login_guard_usr1
     fi
     for log_file in "$NGINX_ERROR_LOG" "$LOGFILE"; do
         [ -f "$log_file" ] && [ "$(wc -c < "$log_file")" -gt 262144 ] || continue
         tail -n 300 "$log_file" > "${log_file}.tmp" && cat "${log_file}.tmp" > "$log_file"
         rm -f "${log_file}.tmp"
     done
+    for log_file in "$ACME_LOG" "$UPDATE_LOG"; do
+        [ -f "$log_file" ] && [ "$(wc -c < "$log_file")" -gt "$AUX_LOG_MAX" ] || continue
+        tail -n 500 "$log_file" > "${log_file}.tmp" && cat "${log_file}.tmp" > "$log_file"
+        rm -f "${log_file}.tmp"
+    done
+}
+
+# === 诊断、预检、探测与预览命令 ===
+
+# 检测系统上是否已有非 MiniGate 进程占用指定 TCP 监听端口
+check_port_in_use() {
+    local port="$1" self_pid="$2" line pid_list p ppid owner=""
+    if command -v ss >/dev/null 2>&1; then
+        line=$(ss -H -lntp "sport = :${port}" 2>/dev/null | head -1)
+    elif command -v netstat >/dev/null 2>&1; then
+        line=$(netstat -lntp 2>/dev/null | awk -v p=":${port}" '$4 ~ p"$" { print; exit }')
+    else
+        return 1
+    fi
+    [ -n "$line" ] || return 1
+
+    # 若占用者属于本机 minigate nginx 进程树，则不算外部冲突
+    if [ -n "$self_pid" ]; then
+        pid_list=$(printf '%s\n' "$line" | grep -oE 'pid=[0-9]+|[0-9]+/nginx' | grep -oE '[0-9]+')
+        local all_self=1
+        for p in $pid_list; do
+            if [ "$p" = "$self_pid" ]; then
+                continue
+            fi
+            ppid=$(awk '/^PPid:/ { print $2 }' "/proc/${p}/status" 2>/dev/null)
+            if [ "$ppid" != "$self_pid" ]; then
+                all_self=0
+                break
+            fi
+        done
+        [ -n "$pid_list" ] && [ "$all_self" = "1" ] && return 1
+    fi
+
+    owner=$(printf '%s\n' "$line" | grep -oE '"[^"]+"|[0-9]+/[A-Za-z0-9_.-]+' | head -1 | tr -d '"')
+    echo "${owner:-其他进程}"
+    return 0
+}
+
+# 输出当前配置校验 JSON（不修改任何线上配置）
+do_validate() {
+    local vtmp global_redirect self_pid need_stream=0
+    local total=0 enabled_cnt=0 err_cnt=0 warn_cnt=0
+    vtmp=$(mktemp -d "${TMPDIR:-/tmp}/minigate-val.XXXXXX") || {
+        printf '{"ok":false,"message":"无法创建临时目录","issues":[]}\n'
+        return 1
+    }
+    local prev_gen="$GEN_TMP"
+    GEN_TMP="$vtmp"
+    : > "${vtmp}/issues.jsonl"
+    : > "${vtmp}/ports_checked"
+
+    global_redirect=$(get_http_redirect)
+    self_pid=$(nginx_pid 2>/dev/null || true)
+
+    add_issue() {
+        local sev="$1" typ="$2" site="$3" dom="$4" port="$5" msg="$6"
+        [ "$sev" = "error" ] && err_cnt=$((err_cnt + 1)) || warn_cnt=$((warn_cnt + 1))
+        printf '{"severity":"%s","type":"%s","site":"%s","domain":"%s","port":%s,"message":"%s"}\n' \
+            "$(json_escape "$sev")" "$(json_escape "$typ")" "$(json_escape "$site")" \
+            "$(json_escape "$dom")" "${port:-0}" "$(json_escape "$msg")" >> "${vtmp}/issues.jsonl"
+    }
+
+    validate_one() {
+        local sec="$1" domain="$2" lport="$3" ssl="$4" redir="$5" cmode="$6" cid="$7" hsts="$8" aliases="$9"
+        shift 9
+        local auth_en="${1:-0}"
+        local mode="http" key dp_file pfile used mres cenv mtype al owner
+
+        if ! is_valid_domain "$domain"; then
+            add_issue error invalid_config "$sec" "$domain" "${lport:-0}" "域名格式无效：${domain}"
+            return
+        fi
+        if ! is_valid_port "$lport"; then
+            add_issue error invalid_config "$sec" "$domain" 0 "监听端口无效：${lport}"
+            return
+        fi
+
+        if [ "$ssl" = "1" ]; then
+            mode="https"
+            if [ "$redir" = "1" ]; then
+                mode="mux"
+                need_stream=1
+            fi
+        fi
+
+        # 重复 (domain, port)
+        for al in "$domain" $aliases; do
+            [ -n "$al" ] || continue
+            key=$(printf '%s_%s' "$(lower_str "$al")" "$lport" | tr -c 'A-Za-z0-9._-' '_')
+            dp_file="${vtmp}/dp_${key}"
+            if [ -f "$dp_file" ]; then
+                add_issue error duplicate_domain_port "$sec" "$al" "$lport" \
+                    "域名 ${al}:${lport} 与规则 $(cat "$dp_file") 重复冲突"
+            else
+                printf '%s' "$sec" > "$dp_file"
+            fi
+        done
+
+        # 同端口协议冲突
+        pfile="${vtmp}/port_${lport}"
+        if [ -f "$pfile" ]; then
+            used=$(cat "$pfile")
+            if [ "$used" != "$mode" ]; then
+                add_issue error port_protocol_conflict "$sec" "$domain" "$lport" \
+                    "端口 ${lport} 已用于$(port_mode_label "$used")，不能同时用于$(port_mode_label "$mode")"
+            fi
+        else
+            echo "$mode" > "$pfile"
+        fi
+
+        # 外部端口占用警告（每个端口检查一次）
+        if ! grep -qx "$lport" "${vtmp}/ports_checked" 2>/dev/null; then
+            echo "$lport" >> "${vtmp}/ports_checked"
+            if owner=$(check_port_in_use "$lport" "$self_pid"); then
+                add_issue warning port_in_use "$sec" "$domain" "$lport" \
+                    "端口 ${lport} 当前被本机进程（${owner}）占用"
+            fi
+        fi
+
+        # SSL 证书检查
+        if [ "$ssl" = "1" ]; then
+            if mres=$(match_cert "$domain" "$cmode" "$cid"); then
+                cenv=$(printf '%s' "$mres" | cut -f2)
+                mtype=$(printf '%s' "$mres" | cut -f4)
+                if [ "$mtype" = "manual_mismatch" ]; then
+                    add_issue warning cert_mismatch "$sec" "$domain" "$lport" \
+                        "手动指定的证书 ${cid} 未包含域名 ${domain}"
+                fi
+                if [ "$cenv" = "staging" ] && { [ "$hsts" = "1" ] || [ "$hsts" = "2" ]; }; then
+                    add_issue warning staging_cert "$sec" "$domain" "$lport" \
+                        "匹配到测试证书（Staging），HSTS 将被自动禁用"
+                fi
+            else
+                add_issue error missing_cert "$sec" "$domain" "$lport" \
+                    "${domain} 没有可用证书，请先签发或绑定证书"
+            fi
+        fi
+
+        if [ "$auth_en" = "1" ] && is_safe_id "$sec" && [ ! -f "${AUTH_DIR}/${sec}.htpasswd" ]; then
+            add_issue warning missing_auth_file "$sec" "$domain" "$lport" \
+                "已启用基础认证但缺少密码文件 ${AUTH_DIR}/${sec}.htpasswd"
+        fi
+    }
+
+    # 兼容旧版 wildcard
+    local wc_secs sec
+    wc_secs=$(uci -q show minigate 2>/dev/null | grep '=proxy_wildcard$' | cut -d. -f2 | cut -d= -f1)
+    for sec in $wc_secs; do
+        [ "$(uci -q get "minigate.${sec}.enabled" 2>/dev/null)" = "1" ] || continue
+        local dom lport ssl base
+        dom=$(uci -q get "minigate.${sec}.domain" 2>/dev/null)
+        [ -n "$dom" ] || continue
+        lport=$(uci -q get "minigate.${sec}.listen_port" 2>/dev/null); lport="${lport:-443}"
+        ssl=$(uci -q get "minigate.${sec}.ssl" 2>/dev/null); ssl="${ssl:-0}"
+        base=$(echo "$dom" | sed 's/^\*\.//')
+        echo "${lport}|${ssl}" > "${vtmp}/wildcard_$(wildcard_key "$base")"
+    done
+
+    # 检查 config proxy
+    local secs
+    secs=$(uci -q show minigate 2>/dev/null | grep '=proxy$' | cut -d. -f2 | cut -d= -f1)
+    for sec in $secs; do
+        total=$((total + 1))
+        [ "$(uci -q get "minigate.${sec}.enabled" 2>/dev/null)" = "1" ] || continue
+        enabled_cnt=$((enabled_cnt + 1))
+        local domain lport ssl redir cmode cid hsts aliases auth_en
+        domain=$(uci -q get "minigate.${sec}.domain" 2>/dev/null)
+        lport=$(uci -q get "minigate.${sec}.listen_port" 2>/dev/null); lport="${lport:-443}"
+        ssl=$(uci -q get "minigate.${sec}.ssl" 2>/dev/null); ssl="${ssl:-1}"
+        redir=$(resolve_site_redirect "$sec" "$global_redirect")
+        cmode=$(uci -q get "minigate.${sec}.cert_mode" 2>/dev/null); cmode="${cmode:-auto}"
+        cid=$(uci -q get "minigate.${sec}.cert_id" 2>/dev/null)
+        hsts=$(uci -q get "minigate.${sec}.hsts" 2>/dev/null); hsts="${hsts:-0}"
+        aliases=$(uci_get_tokens "minigate.${sec}.aliases")
+        auth_en=$(uci -q get "minigate.${sec}.auth_enabled" 2>/dev/null); auth_en="${auth_en:-0}"
+        validate_one "$sec" "$domain" "$lport" "$ssl" "$redir" "$cmode" "$cid" "$hsts" "$aliases" "$auth_en"
+    done
+
+    # 检查旧版 subproxy
+    local subs
+    subs=$(uci -q show minigate 2>/dev/null | grep '=subproxy$' | cut -d. -f2 | cut -d= -f1)
+    for sec in $subs; do
+        total=$((total + 1))
+        [ "$(uci -q get "minigate.${sec}.enabled" 2>/dev/null || echo 1)" = "1" ] || continue
+        enabled_cnt=$((enabled_cnt + 1))
+        local parent prefix dom pconf settings lport ssl
+        parent=$(uci -q get "minigate.${sec}.parent_domain" 2>/dev/null)
+        prefix=$(uci -q get "minigate.${sec}.prefix" 2>/dev/null)
+        [ -n "$parent" ] && [ -n "$prefix" ] || continue
+        dom="${prefix}.${parent}"
+        pconf="${vtmp}/wildcard_$(wildcard_key "$parent")"
+        if [ ! -f "$pconf" ]; then
+            add_issue warning invalid_config "$sec" "$dom" 0 "通配符主域名 *.${parent} 未启用或不存在"
+            continue
+        fi
+        settings=$(cat "$pconf")
+        lport="${settings%%|*}"
+        ssl="${settings#*|}"
+        validate_one "$sec" "$dom" "$lport" "$ssl" "$global_redirect" "auto" "" "0" "" "0"
+    done
+
+    if [ "$need_stream" = "1" ] && [ ! -f "$STREAM_MODULE" ]; then
+        add_issue error missing_stream_module "" "" 0 "同端口 HTTP 跳转需要 nginx-mod-stream，请先安装"
+    fi
+
+    local ok_bool="true" issues_json
+    [ "$err_cnt" -gt 0 ] && ok_bool="false"
+    issues_json=$(paste -sd, "${vtmp}/issues.jsonl" 2>/dev/null)
+
+    printf '{"ok":%s,"summary":{"total":%d,"enabled":%d,"errors":%d,"warnings":%d},"issues":[%s]}\n' \
+        "$ok_bool" "$total" "$enabled_cnt" "$err_cnt" "$warn_cnt" "$issues_json"
+
+    GEN_TMP="$prev_gen"
+    rm -rf "$vtmp"
+    return 0
+}
+
+now_ms() {
+    local t
+    t=$(date +%s%3N 2>/dev/null)
+    case "$t" in
+        ''|*[!0-9]*) echo "$(($(date +%s) * 1000))" ;;
+        *) echo "$t" ;;
+    esac
+}
+
+# 按需探测上游连通性与耗时：proxy.sh probe <scheme> <addr> <port> [ssl_verify]
+do_probe() {
+    local scheme="${1:-http}" addr="$2" port="$3" ssl_verify="${4:-0}"
+    if [ -z "$addr" ] || ! is_valid_port "$port"; then
+        printf '{"ok":false,"code":0,"latency_ms":0,"message":"参数无效：请提供有效的上游地址和端口"}\n'
+        return 1
+    fi
+    if printf '%s' "$addr" | grep -Eq '[[:space:];\{\}"'"'"'`$\\]'; then
+        printf '{"ok":false,"code":0,"latency_ms":0,"message":"上游地址包含非法字符"}\n'
+        return 1
+    fi
+    local host
+    host=$(format_target_host "$addr")
+
+    case "$scheme" in
+        http|https)
+            if command -v curl >/dev/null 2>&1; then
+                local kflag="" out errfile code secs ms errmsg
+                [ "$scheme" = "https" ] && [ "$ssl_verify" != "1" ] && kflag="-k"
+                errfile=$(mktemp "${TMPDIR:-/tmp}/minigate-probe.XXXXXX") || errfile="/dev/null"
+                out=$(curl -sS -I --noproxy '*' $kflag --connect-timeout 2 --max-time 3 -o /dev/null \
+                    -w '%{http_code} %{time_total}' "${scheme}://${host}:${port}/" 2>"$errfile")
+                code="${out%% *}"
+                secs="${out#* }"
+                [ "$secs" = "$out" ] && secs="0"
+                ms=$(awk -v s="$secs" 'BEGIN { printf "%d", (s + 0) * 1000 }')
+                case "$code" in ''|*[!0-9]*) code=0 ;; esac
+                if [ "$code" -gt 0 ]; then
+                    [ "$errfile" != "/dev/null" ] && rm -f "$errfile"
+                    printf '{"ok":true,"code":%d,"latency_ms":%d,"message":"上游响应 HTTP %d"}\n' \
+                        "$code" "$ms" "$code"
+                    return 0
+                fi
+                errmsg=$(head -n 1 "$errfile" 2>/dev/null)
+                [ "$errfile" != "/dev/null" ] && rm -f "$errfile"
+                [ -n "$errmsg" ] || errmsg="连接超时或被拒绝"
+                printf '{"ok":false,"code":0,"latency_ms":%d,"message":"%s"}\n' \
+                    "$ms" "$(json_escape "$errmsg")"
+                return 1
+            fi
+            ;;
+    esac
+
+    # grpc / grpcs 或无 curl 时使用 TCP 探测
+    local t0 t1 ms
+    t0=$(now_ms)
+    if command -v nc >/dev/null 2>&1; then
+        if nc -z -w 2 "$addr" "$port" >/dev/null 2>&1; then
+            t1=$(now_ms)
+            ms=$((t1 - t0))
+            [ "$ms" -lt 0 ] && ms=0
+            printf '{"ok":true,"code":0,"latency_ms":%d,"message":"TCP 端口连通（%s）"}\n' \
+                "$ms" "$(json_escape "$scheme")"
+            return 0
+        fi
+        t1=$(now_ms)
+        ms=$((t1 - t0))
+        [ "$ms" -lt 0 ] && ms=0
+        printf '{"ok":false,"code":0,"latency_ms":%d,"message":"无法连接 TCP %s:%s"}\n' \
+            "$ms" "$(json_escape "$addr")" "$port"
+        return 1
+    fi
+    printf '{"ok":false,"code":0,"latency_ms":0,"message":"系统缺少 curl/nc 探测工具"}\n'
+    return 1
+}
+
+# 在独立沙箱目录渲染配置（不修改线上文件），供 preview 与 test 复用
+render_in_sandbox() {
+    local tdir="$1"
+    mkdir -p "$tdir/sites" "$tdir/streams" "$tdir/sock" || return 1
+    NGINX_CONF="${tdir}/minigate.conf"
+    SITES_DIR="${tdir}/sites"
+    STREAMS_DIR="${tdir}/streams"
+    SOCKET_DIR="${tdir}/sock"
+    LAN_DOMAINS_FILE="${tdir}/lan_domains.list"
+    GEN_TMP="$tdir/gen"
+    mkdir -p "$GEN_TMP"
+    generate_sites && generate_main_conf
+}
+
+# 渲染当前或指定站点的 Nginx 配置文本：proxy.sh preview [proxy_id]
+do_preview() {
+    local target_id="${1:-}" tdir rc=0
+    tdir=$(mktemp -d "${TMPDIR:-/tmp}/minigate-preview.XXXXXX") || return 1
+    (
+        render_in_sandbox "$tdir" || exit 1
+        if [ -n "$target_id" ]; then
+            local row sfile sport
+            row=$(awk -F'\t' -v id="$target_id" '$1 == id { print; exit }' "${tdir}/gen/site_map" 2>/dev/null)
+            if [ -z "$row" ]; then
+                echo "# 未找到已启用的站点规则：${target_id}（可能已禁用、无证书或存在冲突被跳过）"
+                if [ -f "${tdir}/gen/warnings" ]; then
+                    sed 's/^# WARN: /# 告警: /; s/^/# 告警: /' "${tdir}/gen/warnings"
+                fi
+                exit 0
+            fi
+            sfile=$(printf '%s' "$row" | cut -f2)
+            sport=$(printf '%s' "$row" | cut -f3)
+            echo "# === site (${target_id}) ==="
+            cat "$sfile"
+            if [ -f "${tdir}/streams/stream_${sport}.conf" ]; then
+                echo ""
+                echo "# === stream_${sport}.conf ==="
+                cat "${tdir}/streams/stream_${sport}.conf"
+            fi
+        else
+            echo "# === minigate.conf ==="
+            cat "${tdir}/minigate.conf"
+            local f
+            for f in "${tdir}/streams"/*.conf; do
+                [ -f "$f" ] || continue
+                echo ""
+                echo "# === streams/$(basename "$f") ==="
+                cat "$f"
+            done
+            for f in "${tdir}/sites"/*.conf; do
+                [ -f "$f" ] || continue
+                echo ""
+                echo "# === sites/$(basename "$f") ==="
+                cat "$f"
+            done
+        fi
+    )
+    rc=$?
+    rm -rf "$tdir"
+    return "$rc"
+}
+
+# 在临时目录渲染并运行 nginx -t，返回 JSON，不触碰线上文件或运行中进程
+do_test() {
+    local tdir rc=0 out_file warn_json="" msg="" out_text=""
+    tdir=$(mktemp -d "${TMPDIR:-/tmp}/minigate-test.XXXXXX") || {
+        printf '{"ok":false,"message":"无法创建临时目录","output":"","warnings":[]}\n'
+        return 1
+    }
+    out_file="${tdir}/nginx-test.log"
+    (
+        if ! render_in_sandbox "$tdir"; then
+            echo "生成配置失败" > "$out_file"
+            exit 1
+        fi
+        nginx -t -c "${tdir}/minigate.conf" > "$out_file" 2>&1
+    )
+    rc=$?
+    out_text=$(cat "$out_file" 2>/dev/null)
+    if [ -f "${tdir}/gen/warnings" ]; then
+        warn_json=$(while IFS= read -r w; do
+            [ -n "$w" ] || continue
+            printf '"%s"\n' "$(json_escape "$w")"
+        done < "${tdir}/gen/warnings" | paste -sd, -)
+    fi
+    if [ "$rc" = "0" ]; then
+        msg="配置检查通过"
+        printf '{"ok":true,"message":"%s","output":"%s","warnings":[%s]}\n' \
+            "$(json_escape "$msg")" "$(json_escape "$out_text")" "$warn_json"
+    else
+        msg=$(grep -m1 -E 'emerg|error' "$out_file" 2>/dev/null | sed 's/^nginx: //')
+        [ -n "$msg" ] || msg="nginx 配置检查失败"
+        printf '{"ok":false,"message":"%s","output":"%s","warnings":[%s]}\n' \
+            "$(json_escape "$msg")" "$(json_escape "$out_text")" "$warn_json"
+    fi
+    rm -rf "$tdir"
+    return "$rc"
+}
+
+# 查询单域名证书匹配结果（供 Controller/前端实时展示）
+do_cert_match() {
+    local domain="$1" mode="${2:-auto}" cid="${3:-}" res
+    if [ -z "$domain" ]; then
+        printf '{"matched":false,"message":"未提供域名"}\n'
+        return 1
+    fi
+    if res=$(match_cert "$domain" "$mode" "$cid"); then
+        local cdir cenv rcid mtype exp
+        cdir=$(printf '%s' "$res" | cut -f1)
+        cenv=$(printf '%s' "$res" | cut -f2)
+        rcid=$(printf '%s' "$res" | cut -f3)
+        mtype=$(printf '%s' "$res" | cut -f4)
+        exp=$(printf '%s' "$res" | cut -f5)
+        printf '{"matched":true,"cert_id":"%s","env":"%s","match_type":"%s","expires_epoch":%s,"cert_dir":"%s"}\n' \
+            "$(json_escape "$rcid")" "$(json_escape "$cenv")" "$(json_escape "$mtype")" "${exp:-0}" "$(json_escape "$cdir")"
+        return 0
+    fi
+    printf '{"matched":false,"message":"未找到匹配证书"}\n'
+    return 0
 }
 
 if [ "${MINIGATE_PROXY_LIBRARY_ONLY:-0}" = "1" ]; then
@@ -731,12 +2308,19 @@ if [ "${MINIGATE_PROXY_LIBRARY_ONLY:-0}" = "1" ]; then
 fi
 
 case "$1" in
-    prepare|test) lock_proxy; prepare_config ;;
+    prepare) maybe_migrate; lock_proxy; prepare_config ;;
+    start) maybe_migrate; do_start ;;
     run) do_run ;;
-    reload) do_reload ;;
+    reload) maybe_migrate; do_reload ;;
     hup) do_hup ;;
     stop) do_stop ;;
+    status) do_status ;;
     trim-logs) trim_logs ;;
-    lan-dns) sync_lan_hosts ;;
-    *) echo "用法: $0 {prepare|run|reload|hup|stop|trim-logs|lan-dns}" ;;
+    lan-dns|sync-lan-dns) sync_lan_hosts ;;
+    validate) do_validate ;;
+    probe) shift; do_probe "$@" ;;
+    preview) do_preview "${2:-}" ;;
+    test) do_test ;;
+    cert-match) do_cert_match "${2:-}" "${3:-auto}" "${4:-}" ;;
+    *) echo "用法: $0 {prepare|start|run|reload|hup|stop|status|trim-logs|sync-lan-dns|validate|probe|preview|test|cert-match}" ;;
 esac

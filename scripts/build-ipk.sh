@@ -8,9 +8,10 @@ PKG_NAME="minigate"
 PKG_VERSION="2026.10.29"
 PKG_ARCH="all"
 PKG_FILE="${PKG_NAME}_${PKG_VERSION}_${PKG_ARCH}.ipk"
-DEPS="libc, luci-base, luci-compat, nginx-ssl, nginx-mod-stream, openssl-util, wget, curl, jsonfilter, coreutils-stat, nftables"
+DEPS="libc, luci-base, luci-compat, nginx-ssl, nginx-mod-stream, openssl-util, wget, curl, jsonfilter, nftables"
 
 WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
 
 CONTROL_DIR="$WORK_DIR/control"
 DATA_DIR="$WORK_DIR/data"
@@ -22,7 +23,10 @@ mkdir -p \
 	"$DATA_DIR/usr/lib/lua/luci/controller" \
 	"$DATA_DIR/usr/lib/lua/luci/model/cbi/minigate" \
 	"$DATA_DIR/usr/lib/lua/luci/view/minigate" \
+	"$DATA_DIR/www/luci-static/resources/minigate" \
 	"$DATA_DIR/usr/lib/minigate" \
+	"$DATA_DIR/usr/lib/minigate/providers" \
+	"$DATA_DIR/lib/upgrade/keep.d" \
 	"$DATA_DIR/etc/config" \
 	"$DATA_DIR/etc/init.d" \
 	"$DATA_DIR/etc/minigate/acme" \
@@ -34,14 +38,32 @@ mkdir -p \
 	"$DATA_DIR/usr/share/nftables.d/chain-pre/input"
 
 install -m 0644 "$ROOT_DIR/luasrc/controller/minigate.lua" "$DATA_DIR/usr/lib/lua/luci/controller/minigate.lua"
-install -m 0644 "$ROOT_DIR"/luasrc/model/cbi/minigate/*.lua "$DATA_DIR/usr/lib/lua/luci/model/cbi/minigate/"
-install -m 0644 "$ROOT_DIR"/luasrc/view/minigate/*.htm "$DATA_DIR/usr/lib/lua/luci/view/minigate/"
+if [ -d "$ROOT_DIR/luasrc/model/cbi/minigate" ]; then
+	for f in "$ROOT_DIR"/luasrc/model/cbi/minigate/*.lua; do
+		[ -f "$f" ] && install -m 0644 "$f" "$DATA_DIR/usr/lib/lua/luci/model/cbi/minigate/"
+	done
+fi
+if [ -d "$ROOT_DIR/luasrc/view/minigate" ]; then
+	for f in "$ROOT_DIR"/luasrc/view/minigate/*.htm; do
+		[ -f "$f" ] && install -m 0644 "$f" "$DATA_DIR/usr/lib/lua/luci/view/minigate/"
+	done
+fi
+if [ -d "$ROOT_DIR/root/www/luci-static/resources/minigate" ]; then
+	cp -R "$ROOT_DIR"/root/www/luci-static/resources/minigate/. "$DATA_DIR/www/luci-static/resources/minigate/"
+fi
 install -m 0755 "$ROOT_DIR"/root/usr/lib/minigate/*.sh "$DATA_DIR/usr/lib/minigate/"
+if [ -d "$ROOT_DIR/root/usr/lib/minigate/providers" ]; then
+	for f in "$ROOT_DIR"/root/usr/lib/minigate/providers/*.sh; do
+		[ -f "$f" ] && install -m 0755 "$f" "$DATA_DIR/usr/lib/minigate/providers/"
+	done
+fi
 cp -R "$ROOT_DIR/root/usr/lib/minigate/geo" "$DATA_DIR/usr/lib/minigate/"
-install -m 0644 "$ROOT_DIR/root/etc/config/minigate" "$DATA_DIR/etc/config/minigate"
+install -m 0644 "$ROOT_DIR/root/lib/upgrade/keep.d/minigate" "$DATA_DIR/lib/upgrade/keep.d/minigate"
+install -m 0600 "$ROOT_DIR/root/etc/config/minigate" "$DATA_DIR/etc/config/minigate"
 install -m 0755 "$ROOT_DIR/root/etc/init.d/minigate" "$DATA_DIR/etc/init.d/minigate"
 install -m 0644 "$ROOT_DIR/root/usr/share/nftables.d/table-pre/20-minigate-login-guard.nft" "$DATA_DIR/usr/share/nftables.d/table-pre/"
 install -m 0644 "$ROOT_DIR/root/usr/share/nftables.d/chain-pre/input/20-minigate-login-guard.nft" "$DATA_DIR/usr/share/nftables.d/chain-pre/input/"
+chmod 0700 "$DATA_DIR/etc/minigate" "$DATA_DIR/etc/minigate/certs" "$DATA_DIR/etc/minigate/acme"
 
 if [ -f "$ROOT_DIR/po/zh-cn/minigate.po" ] && command -v po2lmo >/dev/null 2>&1; then
 	mkdir -p "$DATA_DIR/usr/lib/lua/luci/i18n"
@@ -75,7 +97,13 @@ cat > "$CONTROL_DIR/postinst" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] || {
 	chmod +x /etc/init.d/minigate
-	chmod +x /usr/lib/minigate/*.sh
+	chmod +x /usr/lib/minigate/*.sh 2>/dev/null || true
+	[ -d /usr/lib/minigate/providers ] && chmod +x /usr/lib/minigate/providers/*.sh 2>/dev/null || true
+	[ -f /etc/config/minigate ] && chmod 600 /etc/config/minigate
+	for d in /etc/minigate /etc/minigate/certs /etc/minigate/acme; do
+		[ -d "$d" ] && chmod 700 "$d"
+	done
+	[ -x /usr/lib/minigate/migrate.sh ] && /bin/sh /usr/lib/minigate/migrate.sh || true
 	/etc/init.d/minigate enable
 	echo "MiniGate installed. Configure at: LuCI -> Services -> MiniGate"
 }

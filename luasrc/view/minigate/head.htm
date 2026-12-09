@@ -1,0 +1,45 @@
+<%
+local mg_ctx = luci and luci.dispatcher and luci.dispatcher.context
+if not (mg_ctx and mg_ctx._mg_head_loaded) then
+	if mg_ctx then mg_ctx._mg_head_loaded = true end
+
+	local mg_ver = "2026.10.29"
+	local fh = io.open("/usr/lib/minigate/update.sh", "r")
+	if fh then
+		local chunk = fh:read(512) or ""
+		fh:close()
+		local v = chunk:match('CURRENT_VERSION="([^"]+)"')
+		if v and v:match("^[%w%.%-_]+$") then
+			mg_ver = v
+		end
+	end
+
+	local mg_res = ((type(resource) == "string" and resource ~= "") and resource or "/luci-static/resources") .. "/minigate"
+	local mg_csrf = (mg_ctx and mg_ctx.authtoken) or token or ""
+	local mg_base = (luci and luci.dispatcher and luci.dispatcher.build_url)
+		and luci.dispatcher.build_url("admin/services/minigate")
+		or "/cgi-bin/luci/admin/services/minigate"
+	local mg_client_ip = (luci and luci.http and luci.http.getenv)
+		and (luci.http.getenv("REMOTE_ADDR") or "")
+		or ""
+
+	local function mg_js_str(val)
+		local s = tostring(val or "")
+		s = s:gsub("\\", "\\\\")
+		s = s:gsub('"', '\\"')
+		s = s:gsub("\r", "\\r")
+		s = s:gsub("\n", "\\n")
+		s = s:gsub("<", "\\u003c")
+		s = s:gsub(">", "\\u003e")
+		return '"' .. s .. '"'
+	end
+-%>
+<link rel="stylesheet" href="<%=mg_res%>/minigate.css?v=<%=mg_ver%>" />
+<script type="text/javascript">
+window.MG_CSRF = <%=mg_js_str(mg_csrf)%>;
+window.MG_BASE = <%=mg_js_str(mg_base)%>;
+window.MG_VERSION = <%=mg_js_str(mg_ver)%>;
+window.MG_CLIENT_IP = <%=mg_js_str(mg_client_ip)%>;
+</script>
+<script type="text/javascript" src="<%=mg_res%>/minigate.js?v=<%=mg_ver%>"></script>
+<% end %>

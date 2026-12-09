@@ -80,7 +80,7 @@ function runUpdateScenario({ cfResult, cachedIp = '', refreshResult = 0, current
     const refreshes = fs.existsSync(refreshLog) ? readRows(refreshLog) : [];
     const uciWrites = fs.existsSync(uciLog) ? readRows(uciLog) : [];
     const cache = fs.existsSync(cacheFile) ? fs.readFileSync(cacheFile, 'utf8').trim() : '';
-    const stateFile = path.join(stateDir, '__example_com.state');
+    const stateFile = path.join(stateDir, 'cfg01.state');
     const state = {};
     if (fs.existsSync(stateFile)) {
         for (const line of readRows(stateFile)) {
@@ -166,12 +166,12 @@ test('IPv4 and IPv6 histories stay separate and domain names are safe', () => {
     assert.deepEqual(readRows(path.join(historyDir, '__example_com.ipv6.tsv')), ['200000\t2001:db8::7']);
 });
 
-test('DDNS writer and controller both use the domain history key', () => {
+test('DDNS writer and controller use v2 section_id history keys with legacy domain fallback', () => {
     const shellKey = fs.readFileSync(ddnsScript, 'utf8');
-    assert.match(shellKey, /record_ip_history "\$domain" "ipv4" "\$ip4"/);
-    assert.match(shellKey, /record_ip_history "\$domain" "ipv6" "\$ip6"/);
+    assert.match(shellKey, /record_ip_history "\$sec" "ipv4" "\$ip4"/);
+    assert.match(shellKey, /record_ip_history "\$sec" "ipv6" "\$ip6"/);
+    assert.match(controller, /history_section_name\(section\.name\) \.\. "\." \.\. family \.\. "\.tsv"/);
     assert.match(controller, /history_section_name\(section\.domain\) \.\. "\." \.\. family \.\. "\.tsv"/);
-    assert.doesNotMatch(controller, /history_section_name\(section\.name\)/);
 });
 
 test('Cloudflare updater distinguishes unchanged records from authoritative changes', () => {
@@ -386,24 +386,25 @@ test('controller exposes a read-only rolling 24-hour history endpoint', () => {
 });
 
 test('DDNS page includes responsive history controls and required columns', () => {
+    const css = fs.readFileSync(path.join(root, 'root/www/luci-static/resources/minigate/minigate.css'), 'utf8');
     assert.match(model, /s\.template="minigate\/ddns_history"/);
+    assert.match(view, /<%\+minigate\/head%>/);
     for (const text of ['最近一天 IP 变化明细', 'IP 地址', '开始时间', '结束时间', '持续时间', '使用中']) {
         assert.match(view, new RegExp(text));
     }
-    assert.match(view, /@media\(max-width:640px\)/);
-    assert.match(view, /data-darkmode="true"/);
-    assert.match(view, /refresh\.disabled=true/);
-    assert.match(view, /textContent/);
+    assert.match(view, /data-label="IP 地址"/);
+    assert.match(view, /refresh\.disabled\s*=\s*true/);
+    assert.match(view, /MG\.esc\(/);
+    assert.match(css, /@media\s*\(max-width:\s*768px\)/);
+    assert.match(css, /data-mg-theme="dark"/);
 });
 
-test('DDNS page treats an empty JSON object as an empty array', () => {
-    const match = view.match(/function asArray\(value\)\{([\s\S]*?)\n    \}/);
-    assert.ok(match, 'asArray helper must exist');
-    const asArray = Function('value', match[1]);
-    assert.deepEqual(asArray([]), []);
-    assert.deepEqual(asArray({}), []);
-    assert.equal(asArray({ unexpected: true }), null);
-    assert.equal(asArray(null), null);
-    assert.match(view, /nextRecords===null/);
-    assert.match(view, /records=nextRecords/);
+test('DDNS page treats an empty JSON object as an empty array via MG.list', () => {
+    const MG = require(path.join(root, 'root/www/luci-static/resources/minigate/minigate.js'));
+    assert.deepEqual(MG.list([]), []);
+    assert.deepEqual(MG.list({}), []);
+    assert.deepEqual(MG.list(null), []);
+    assert.deepEqual(MG.list([1, 2]), [1, 2]);
+    assert.match(view, /arrayFields:\s*\['records',\s*'sections'\]/);
+    assert.match(view, /records\s*=\s*MG\.list\(data\.records\)/);
 });

@@ -5,7 +5,7 @@ set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
-REPOSITORY="tpxcer/minigate"
+REPOSITORY="flik6/minigate"
 LATEST_ROOT="https://github.com/${REPOSITORY}/releases/latest/download"
 TMP_DIR=""
 SOURCE_NAME=""

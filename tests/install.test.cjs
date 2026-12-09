@@ -27,7 +27,7 @@ function shell(body, env = {}) {
 test('online installer is valid POSIX shell and uses the fixed repository', () => {
     const result = spawnSync('/bin/sh', ['-n', installerPath], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(source, /^REPOSITORY="tpxcer\/minigate"$/m);
+    assert.match(source, /^REPOSITORY="flik6\/minigate"$/m);
     assert.match(source, /releases\/latest\/download/);
 });
 
@@ -146,7 +146,7 @@ test('online installer stops before installation when SHA-256 does not match', (
 
 test('README exposes the short command and keeps a fixed-version fallback', () => {
     const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
-    assert.match(readme, /curl -fsSL https:\/\/raw\.githubusercontent\.com\/tpxcer\/minigate\/main\/scripts\/install\.sh \| sh/);
+    assert.match(readme, /curl -fsSL https:\/\/raw\.githubusercontent\.com\/flik6\/minigate\/main\/scripts\/install\.sh \| sh/);
     assert.ok(readme.includes(`releases/download/v${currentVersion}/minigate-v${currentVersion}-src.tar.gz`));
 });
 

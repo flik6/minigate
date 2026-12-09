@@ -1,0 +1,1239 @@
+<%+header%>
+<%+minigate/head%>
+<style>
+.lg-master-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: var(--mg-radius-pill);
+  border: 1px solid var(--mg-border);
+  background: var(--mg-surface-muted);
+}
+.lg-master-ctl.is-on {
+  border-color: var(--mg-ok-border);
+  background: var(--mg-ok-bg);
+}
+.lg-master-ctl.is-off {
+  border-color: var(--mg-muted-border);
+  background: var(--mg-muted-bg);
+}
+.lg-policy-block {
+  padding: 12px 14px;
+  border-radius: var(--mg-radius-sm);
+  border: 1px solid var(--mg-border-soft);
+  background: var(--mg-surface-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.lg-inline-num {
+  width: 96px;
+}
+.lg-net-box {
+  padding: 10px 12px;
+  border-radius: var(--mg-radius-sm);
+  border: 1px solid var(--mg-border-soft);
+  background: var(--mg-surface-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lg-net-label {
+  font-size: var(--mg-text-xs);
+  font-weight: 600;
+  color: var(--mg-text-muted);
+}
+.lg-wl-add-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.lg-wl-add-row .mg-input {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+.lg-filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.lg-search-input {
+  width: 210px;
+  min-width: 160px;
+}
+.lg-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lg-count-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lg-mini-bar {
+  width: 56px;
+  display: inline-block;
+}
+@media (max-width: 640px) {
+  .lg-master-ctl {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .lg-search-input {
+    width: 100%;
+  }
+}
+</style>
+
+<div class="mg-app" id="lg-app">
+  <!-- 顶栏状态 -->
+  <div class="mg-page-head">
+    <div class="mg-page-head-main">
+      <div class="mg-page-title-row">
+        <h2 class="mg-page-title">登录防护</h2>
+        <span id="lg-run-badge" class="mg-badge is-muted">读取中</span>
+      </div>
+      <p class="mg-page-desc">实时监控 SSH（dropbear）与 LuCI 网页（直连 / 反代）登录失败，达到阈值自动封禁源 IP（IPv4 / IPv6）。</p>
+    </div>
+    <div class="mg-page-actions">
+      <div id="lg-master-ctl" class="lg-master-ctl">
+        <label class="mg-switch">
+          <input type="checkbox" id="lg-enabled" />
+          <span class="mg-switch-track"></span>
+          <span class="mg-switch-label" id="lg-enabled-label">启用防护</span>
+        </label>
+      </div>
+      <button type="button" id="lg-open-ban-modal" class="mg-btn mg-btn-primary">+ 手动封禁</button>
+      <button type="button" id="lg-refresh" class="mg-btn mg-btn-secondary">刷新</button>
+    </div>
+  </div>
+
+  <!-- 摘要三卡 -->
+  <div class="mg-grid-3">
+    <div id="lg-kpi-state" class="mg-card is-muted">
+      <div class="mg-card-head">
+        <span class="mg-card-title">守护进程状态</span>
+        <span id="lg-kpi-mode" class="mg-badge is-muted">--</span>
+      </div>
+      <div id="lg-kpi-running" class="mg-card-value">--</div>
+      <div id="lg-kpi-policy-summary" class="mg-card-body mg-muted">正在加载策略配置...</div>
+    </div>
+    <div id="lg-kpi-ban-card" class="mg-card is-err">
+      <div class="mg-card-head">
+        <span class="mg-card-title">当前已封禁 IP</span>
+        <span class="mg-badge is-err">fw4 黑名单</span>
+      </div>
+      <div id="lg-kpi-banned" class="mg-card-value mg-err">--</div>
+      <div class="mg-card-body mg-muted">到期后自动移出防火墙集合，或可在下方手动解封。</div>
+    </div>
+    <div id="lg-kpi-fail-card" class="mg-card is-warn">
+      <div class="mg-card-head">
+        <span class="mg-card-title">失败计数中</span>
+        <span class="mg-badge is-warn">观察窗口</span>
+      </div>
+      <div id="lg-kpi-failing" class="mg-card-value mg-warn">--</div>
+      <div class="mg-card-body mg-muted">尚未达到封禁阈值的异常来源 IP，超时自动清零。</div>
+    </div>
+  </div>
+
+  <!-- 策略配置卡片（即改即保存） -->
+  <div class="mg-panel" id="lg-policy-panel">
+    <div class="mg-panel-head">
+      <div class="mg-panel-title">
+        <span>防护策略配置</span>
+        <span id="lg-save-state" class="mg-badge is-muted">即改即保存</span>
+      </div>
+      <button type="button" id="lg-save-btn" class="mg-btn mg-btn-secondary mg-btn-sm">立即应用</button>
+    </div>
+    <div class="mg-panel-body">
+      <div class="mg-form-grid">
+        <!-- SSH (dropbear) -->
+        <div class="lg-policy-block">
+          <div class="mg-between">
+            <label class="mg-switch">
+              <input type="checkbox" id="lg-ssh-enabled" />
+              <span class="mg-switch-track"></span>
+              <span class="mg-switch-label mg-bold">SSH (dropbear) 防护</span>
+            </label>
+            <span class="mg-badge is-warn">端口暴破高发</span>
+          </div>
+          <div class="mg-row">
+            <label class="mg-label" for="lg-ssh-threshold">SSH 失败阈值</label>
+            <input type="number" id="lg-ssh-threshold" class="mg-input lg-inline-num" min="1" max="100" step="1" value="3" />
+            <span class="mg-xs mg-muted">次失败后封禁</span>
+          </div>
+          <div class="mg-hint">监听 dropbear 认证失败日志，建议公网开放 SSH 时设为 3–5 次。</div>
+        </div>
+
+        <!-- LuCI Web -->
+        <div class="lg-policy-block">
+          <div class="mg-between">
+            <label class="mg-switch">
+              <input type="checkbox" id="lg-luci-enabled" />
+              <span class="mg-switch-track"></span>
+              <span class="mg-switch-label mg-bold">LuCI 网页防护（直连 + 反代）</span>
+            </label>
+            <span class="mg-badge is-primary">Web 登录</span>
+          </div>
+          <div class="mg-row">
+            <label class="mg-label" for="lg-luci-threshold">LuCI 失败阈值</label>
+            <input type="number" id="lg-luci-threshold" class="mg-input lg-inline-num" min="1" max="100" step="1" value="5" />
+            <span class="mg-xs mg-muted">次失败后封禁</span>
+          </div>
+          <div class="mg-hint">同时监控 uhttpd 直连与 MiniGate 反代透传的真实客户端 IP。</div>
+        </div>
+
+        <!-- 时间窗口 -->
+        <div class="mg-field">
+          <label class="mg-label" for="lg-window">检测时间窗口（秒）</label>
+          <div class="mg-row">
+            <input type="number" id="lg-window" class="mg-input" style="width:120px" min="30" max="86400" step="10" value="600" />
+            <div class="mg-chips" id="lg-window-chips">
+              <button type="button" class="mg-chip" data-val="300">5 分钟</button>
+              <button type="button" class="mg-chip" data-val="600">10 分钟</button>
+              <button type="button" class="mg-chip" data-val="1800">30 分钟</button>
+              <button type="button" class="mg-chip" data-val="3600">1 小时</button>
+            </div>
+          </div>
+          <div class="mg-hint">在该窗口期内累计失败次数达到阈值即触发封禁，超期自动重新计数。</div>
+        </div>
+
+        <!-- 基础封禁时长 -->
+        <div class="mg-field">
+          <label class="mg-label" for="lg-bantime">基础封禁时长（秒）</label>
+          <div class="mg-row">
+            <input type="number" id="lg-bantime" class="mg-input" style="width:120px" min="60" max="2592000" step="60" value="43200" />
+            <div class="mg-chips" id="lg-bantime-chips">
+              <button type="button" class="mg-chip" data-val="3600">1 小时</button>
+              <button type="button" class="mg-chip" data-val="43200">12 小时</button>
+              <button type="button" class="mg-chip" data-val="86400">24 小时</button>
+              <button type="button" class="mg-chip" data-val="604800">7 天</button>
+            </div>
+          </div>
+          <div class="mg-hint">首次触发封禁时的持续时长；若开启递进封禁，可适当缩短基础时长以降低误封影响。</div>
+        </div>
+
+        <!-- 递进封禁 Recidive -->
+        <div class="lg-policy-block">
+          <div class="mg-between">
+            <label class="mg-switch">
+              <input type="checkbox" id="lg-recidive" />
+              <span class="mg-switch-track"></span>
+              <span class="mg-switch-label mg-bold">递进封禁（Recidive）</span>
+            </label>
+            <span class="mg-badge is-info">推荐开启</span>
+          </div>
+          <div class="mg-hint">开启后，24 小时内重复触发封禁的累犯 IP 封禁时长将逐次翻倍（最高 7 天），兼顾高强度拦截与降低日常误封代价。</div>
+        </div>
+
+        <!-- 封禁事件通知 Webhook -->
+        <div class="lg-policy-block">
+          <div class="mg-between">
+            <label class="mg-switch">
+              <input type="checkbox" id="lg-notify-enabled" />
+              <span class="mg-switch-track"></span>
+              <span class="mg-switch-label mg-bold">封禁事件通知 Webhook</span>
+            </label>
+            <a id="lg-notifier-link" class="mg-link mg-xs" href="#">配置通知渠道 →</a>
+          </div>
+          <div class="mg-row">
+            <label class="mg-label" for="lg-notify-window">防风暴聚合窗口</label>
+            <input type="number" id="lg-notify-window" class="mg-input lg-inline-num" min="0" max="86400" step="30" value="300" />
+            <span class="mg-xs mg-muted">秒（窗口内多次封禁合并推送）</span>
+          </div>
+          <div class="mg-hint">遭受大流量爆破扫描时，聚合窗口可避免通知消息刷屏。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 白名单与防自锁面板 -->
+  <div class="mg-panel" id="lg-wl-panel">
+    <div class="mg-panel-head">
+      <div class="mg-panel-title">
+        <span>白名单与防自锁保护</span>
+        <span id="lg-wl-count" class="mg-badge is-info">0 条自定义</span>
+      </div>
+    </div>
+    <div class="mg-panel-body mg-stack">
+      <!-- 当前客户端 IP 高亮条 -->
+      <div id="lg-self-banner" class="mg-alert is-info">
+        <div class="mg-alert-body">
+          <div class="mg-alert-title">正在检测你当前的客户端 IP...</div>
+        </div>
+      </div>
+
+      <!-- 自动豁免私网段与动态 LAN6_NETS -->
+      <div class="mg-grid-2">
+        <div class="lg-net-box">
+          <div class="lg-net-label">系统自动豁免的私网段（不可封禁）</div>
+          <div class="mg-chips" id="lg-private-nets"></div>
+        </div>
+        <div class="lg-net-box">
+          <div class="lg-net-label">动态探测到的局域网 IPv6 前缀（LAN6_NETS）</div>
+          <div class="mg-chips" id="lg-lan6-nets"><span class="mg-xs mg-muted">探测中...</span></div>
+        </div>
+      </div>
+
+      <!-- 自定义白名单 CIDR -->
+      <div class="mg-stack" style="gap:8px">
+        <div class="mg-label">自定义白名单 IP / CIDR</div>
+        <div class="lg-wl-add-row">
+          <input type="text" id="lg-wl-input" class="mg-input" placeholder="输入 IP 或 CIDR，例如 203.0.113.10、198.51.100.0/24、2001:db8::/48" />
+          <button type="button" id="lg-wl-add-btn" class="mg-btn mg-btn-primary">加入白名单</button>
+        </div>
+        <div class="mg-chips" id="lg-wl-chips">
+          <span class="mg-xs mg-muted">暂无自定义白名单</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 已封禁 IP 列表 -->
+  <div class="mg-panel" id="lg-banned-panel">
+    <div class="mg-panel-head">
+      <div class="mg-panel-title">
+        <span>已封禁 IP 列表</span>
+        <span id="lg-banned-badge" class="mg-badge is-err">0</span>
+      </div>
+      <div class="lg-filter-row">
+        <div class="mg-pills" id="lg-source-pills" role="group" aria-label="按来源筛选">
+          <button type="button" class="mg-pill is-active" data-src="">全部</button>
+          <button type="button" class="mg-pill" data-src="ssh">SSH</button>
+          <button type="button" class="mg-pill" data-src="luci">LuCI</button>
+          <button type="button" class="mg-pill" data-src="manual">手动</button>
+        </div>
+        <input type="text" id="lg-search" class="mg-input lg-search-input" placeholder="搜索 IP / 归属地 / 备注..." aria-label="搜索已封禁 IP 或归属地" />
+        <button type="button" id="lg-ban-btn-2" class="mg-btn mg-btn-primary mg-btn-sm">+ 手动封禁</button>
+      </div>
+    </div>
+
+    <!-- 批量操作栏 -->
+    <div id="lg-bulk-bar" class="mg-bulk-bar" style="margin:10px 14px 0" hidden>
+      <span class="mg-small mg-bold">已选择 <span id="lg-bulk-count">0</span> 个 IP</span>
+      <div class="mg-btn-group">
+        <button type="button" id="lg-bulk-unban" class="mg-btn mg-btn-danger mg-btn-sm">批量解封</button>
+        <button type="button" id="lg-bulk-clear" class="mg-btn mg-btn-ghost mg-btn-sm">取消选择</button>
+      </div>
+    </div>
+
+    <div id="lg-banned-wrap" class="mg-table-wrap">
+      <div class="mg-empty"><div class="mg-empty-desc">正在加载已封禁列表...</div></div>
+    </div>
+
+    <div class="mg-panel-foot">
+      <div class="lg-pager">
+        <button type="button" id="lg-prev-page" class="mg-btn mg-btn-secondary mg-btn-xs" disabled>上一页</button>
+        <span id="lg-page-info" class="mg-xs mg-muted">第 1 / 1 页</span>
+        <button type="button" id="lg-next-page" class="mg-btn mg-btn-secondary mg-btn-xs" disabled>下一页</button>
+        <select id="lg-page-size" class="mg-select" style="min-height:26px;padding:2px 8px !important;font-size:12px" aria-label="每页条数">
+          <option value="10">10 条/页</option>
+          <option value="20" selected>20 条/页</option>
+          <option value="50">50 条/页</option>
+        </select>
+      </div>
+      <button type="button" id="lg-flush-btn" class="mg-btn mg-btn-danger-outline mg-btn-sm" disabled>清空全部封禁</button>
+    </div>
+  </div>
+
+  <!-- 失败计数中列表 -->
+  <div class="mg-panel" id="lg-failing-panel">
+    <div class="mg-panel-head">
+      <div class="mg-panel-title">
+        <span>失败计数中（未达阈值）</span>
+        <span id="lg-failing-badge" class="mg-badge is-warn">0</span>
+      </div>
+      <span class="mg-xs mg-muted">达到对应服务阈值后自动封禁，也可人工提前拦截或豁免</span>
+    </div>
+    <div id="lg-failing-wrap" class="mg-table-wrap">
+      <div class="mg-empty"><div class="mg-empty-desc">暂无失败计数中的 IP</div></div>
+    </div>
+  </div>
+</div>
+
+<script type="text/javascript">
+(function () {
+  'use strict';
+
+  const BASE = String(window.MG_BASE || '/cgi-bin/luci/admin/services/minigate').replace(/\/+$/, '');
+  const PRIVATE_CIDRS = [
+    '127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16',
+    '169.254.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10'
+  ];
+
+  const state = {
+    data: null,
+    loading: false,
+    saving: false,
+    configHydrated: false,
+    sourceFilter: '',
+    searchQuery: '',
+    page: 1,
+    limit: 20,
+    selectedIps: new Set(),
+    bannedGeoTask: null,
+    failingGeoTask: null,
+    pollTimer: null
+  };
+
+  function tabUrl(path) {
+    return BASE + '/' + String(path || '').replace(/^\/+/, '');
+  }
+
+  function isTruthy(v) {
+    return v === true || v === 1 || v === '1' || v === 'true';
+  }
+
+  function looksLikeIpQuery(q) {
+    return /^[0-9a-fA-F.:/\-]+$/.test(q);
+  }
+
+  function sourceBadgeHtml(src) {
+    const s = String(src || '').toLowerCase();
+    if (s === 'ssh') return '<span class="mg-badge is-warn">SSH</span>';
+    if (s === 'luci') return '<span class="mg-badge is-primary">LuCI</span>';
+    if (s === 'manual') return '<span class="mg-badge is-info">手动</span>';
+    return '<span class="mg-badge is-muted">未记录</span>';
+  }
+
+  function initStatic() {
+    const link = document.getElementById('lg-notifier-link');
+    if (link) link.href = tabUrl('provider');
+
+    const privEl = document.getElementById('lg-private-nets');
+    if (privEl) {
+      privEl.innerHTML = PRIVATE_CIDRS.map(c => `<span class="mg-ip">${MG.esc(c)}</span>`).join('');
+    }
+  }
+
+  /* ============== 1. Config Form Hydration & Instant Save ============== */
+
+  function isEditingPolicy() {
+    const panel = document.getElementById('lg-policy-panel');
+    const active = document.activeElement;
+    return !!(panel && active && panel.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'SELECT'));
+  }
+
+  function syncChipActive(containerId, val) {
+    const box = document.getElementById(containerId);
+    if (!box) return;
+    box.querySelectorAll('.mg-chip').forEach(c => {
+      c.classList.toggle('is-active', String(c.getAttribute('data-val')) === String(val));
+    });
+  }
+
+  function hydrateConfig(cfg, force) {
+    if (!cfg) return;
+    if (!force && state.configHydrated && isEditingPolicy()) return;
+    state.configHydrated = true;
+
+    const enabled = isTruthy(cfg.enabled);
+    const sshEnabled = cfg.ssh_enabled === undefined ? true : isTruthy(cfg.ssh_enabled);
+    const luciEnabled = cfg.luci_enabled === undefined ? true : isTruthy(cfg.luci_enabled);
+    const defTh = Number(cfg.threshold) || 3;
+    const sshTh = Number(cfg.ssh_threshold) || defTh;
+    const luciTh = Number(cfg.luci_threshold) || defTh;
+    const winSec = Number(cfg.window) || 600;
+    const banSec = Number(cfg.bantime) || 43200;
+    const recidive = isTruthy(cfg.recidive_enabled);
+    const notifyOn = isTruthy(cfg.notify_enabled);
+    const notifyWin = cfg.notify_window !== undefined ? Number(cfg.notify_window) : 300;
+
+    document.getElementById('lg-enabled').checked = enabled;
+    document.getElementById('lg-ssh-enabled').checked = sshEnabled;
+    document.getElementById('lg-luci-enabled').checked = luciEnabled;
+    document.getElementById('lg-ssh-threshold').value = sshTh;
+    document.getElementById('lg-luci-threshold').value = luciTh;
+    document.getElementById('lg-window').value = winSec;
+    document.getElementById('lg-bantime').value = banSec;
+    document.getElementById('lg-recidive').checked = recidive;
+    document.getElementById('lg-notify-enabled').checked = notifyOn;
+    document.getElementById('lg-notify-window').value = Number.isFinite(notifyWin) ? notifyWin : 300;
+
+    syncChipActive('lg-window-chips', winSec);
+    syncChipActive('lg-bantime-chips', banSec);
+    updateMasterControlVisual(enabled);
+  }
+
+  function updateMasterControlVisual(enabled) {
+    const ctl = document.getElementById('lg-master-ctl');
+    const lbl = document.getElementById('lg-enabled-label');
+    if (ctl) {
+      ctl.classList.toggle('is-on', enabled);
+      ctl.classList.toggle('is-off', !enabled);
+    }
+    if (lbl) lbl.textContent = enabled ? '防护已开启' : '防护已关闭';
+  }
+
+  function collectPolicyPayload() {
+    const sshTh = Math.max(1, Math.min(100, parseInt(document.getElementById('lg-ssh-threshold').value, 10) || 3));
+    const luciTh = Math.max(1, Math.min(100, parseInt(document.getElementById('lg-luci-threshold').value, 10) || 3));
+    const winSec = Math.max(30, Math.min(86400, parseInt(document.getElementById('lg-window').value, 10) || 600));
+    const banSec = Math.max(60, Math.min(2592000, parseInt(document.getElementById('lg-bantime').value, 10) || 43200));
+    const notifyWin = Math.max(0, Math.min(86400, parseInt(document.getElementById('lg-notify-window').value, 10) || 0));
+    const existingWl = MG.list(state.data && state.data.config && state.data.config.whitelist);
+
+    return {
+      enabled: document.getElementById('lg-enabled').checked ? 1 : 0,
+      ssh_enabled: document.getElementById('lg-ssh-enabled').checked ? 1 : 0,
+      luci_enabled: document.getElementById('lg-luci-enabled').checked ? 1 : 0,
+      threshold: Math.min(sshTh, luciTh),
+      ssh_threshold: sshTh,
+      luci_threshold: luciTh,
+      window: winSec,
+      bantime: banSec,
+      recidive_enabled: document.getElementById('lg-recidive').checked ? 1 : 0,
+      notify_enabled: document.getElementById('lg-notify-enabled').checked ? 1 : 0,
+      notify_window: notifyWin,
+      whitelist: existingWl
+    };
+  }
+
+  function setSaveBadge(tone, text) {
+    const el = document.getElementById('lg-save-state');
+    if (!el) return;
+    el.className = 'mg-badge is-' + tone;
+    el.textContent = text;
+  }
+
+  async function savePolicy(silentToast) {
+    if (state.saving) return;
+    const payload = collectPolicyPayload();
+    updateMasterControlVisual(payload.enabled === 1);
+    syncChipActive('lg-window-chips', payload.window);
+    syncChipActive('lg-bantime-chips', payload.bantime);
+
+    state.saving = true;
+    setSaveBadge('info', '正在保存并重载...');
+    const res = await MG.post('lg_save', payload, { timeout: 15000 });
+    state.saving = false;
+
+    if (res && res.success !== false && !res._networkError) {
+      setSaveBadge('ok', '已保存生效');
+      if (!silentToast) MG.toast('ok', res.message || '登录防护策略已保存并生效');
+      loadStatus(true);
+    } else {
+      setSaveBadge('err', '保存失败');
+      MG.toast('err', (res && res.message) || '保存防护策略失败');
+    }
+  }
+
+  const debouncedSavePolicy = MG.debounce(() => savePolicy(false), 600);
+
+  /* ============== 2. Render KPIs, Whitelist, Banned, Failing ============== */
+
+  function renderSummary(d) {
+    const enabled = isTruthy(d.enabled || (d.config && d.config.enabled));
+    const running = !!d.running;
+    const badge = document.getElementById('lg-run-badge');
+    const card = document.getElementById('lg-kpi-state');
+    const valEl = document.getElementById('lg-kpi-running');
+    const modeEl = document.getElementById('lg-kpi-mode');
+    const sumEl = document.getElementById('lg-kpi-policy-summary');
+
+    let tone = 'muted';
+    let text = '已停用';
+    if (enabled && running) { tone = 'ok'; text = '运行中'; }
+    else if (enabled && !running) { tone = 'err'; text = '进程未运行'; }
+
+    if (badge) { badge.className = 'mg-badge is-' + tone; badge.textContent = text; }
+    if (card) { card.className = 'mg-card is-' + tone; }
+    if (valEl) {
+      valEl.innerHTML = `<span class="mg-${tone === 'ok' ? 'ok' : (tone === 'err' ? 'err' : 'muted')}">${text}</span>`;
+    }
+
+    const cfg = d.config || {};
+    const mods = [];
+    if (cfg.ssh_enabled === undefined || isTruthy(cfg.ssh_enabled)) mods.push(`SSH(≥${cfg.ssh_threshold || cfg.threshold || 3})`);
+    if (cfg.luci_enabled === undefined || isTruthy(cfg.luci_enabled)) mods.push(`LuCI(≥${cfg.luci_threshold || cfg.threshold || 3})`);
+    if (modeEl) modeEl.textContent = isTruthy(cfg.recidive_enabled) ? '递进封禁已开' : '固定封禁时长';
+    if (sumEl) {
+      sumEl.textContent = mods.length
+        ? `守护目标：${mods.join(' · ')} · 窗口 ${MG.fmtDuration(cfg.window || 600)} · 基础封禁 ${MG.fmtDuration(cfg.bantime || 43200)}`
+        : '所有检测通道均已关闭';
+    }
+
+    const bannedTotal = Number(d.banned_total !== undefined ? d.banned_total : MG.list(d.banned).length) || 0;
+    const failingList = MG.list(d.failing);
+    document.getElementById('lg-kpi-banned').textContent = String(bannedTotal);
+    document.getElementById('lg-kpi-failing').textContent = String(failingList.length);
+    document.getElementById('lg-banned-badge').textContent = String(bannedTotal);
+    document.getElementById('lg-failing-badge').textContent = String(failingList.length);
+
+    const flushBtn = document.getElementById('lg-flush-btn');
+    if (flushBtn) flushBtn.disabled = bannedTotal === 0;
+  }
+
+  function renderWhitelist(d) {
+    const clientIp = d.client_ip || window.MG_CLIENT_IP || '';
+    const whitelisted = !!d.client_whitelisted || MG.geo.isPrivate(clientIp);
+    const banner = document.getElementById('lg-self-banner');
+    if (banner) {
+      if (whitelisted) {
+        banner.className = 'mg-alert is-ok';
+        banner.innerHTML =
+          `<div class="mg-alert-body">` +
+            `<div class="mg-alert-title">你当前的客户端 IP：<span class="mg-ip">${MG.esc(clientIp || '未知')}</span> <span class="mg-badge is-ok" style="margin-left:6px">✓ 已受保护</span></div>` +
+            `<div class="mg-small mg-soft">该地址位于私网自动豁免段或自定义白名单中，不会被登录防护误封锁。</div>` +
+          `</div>`;
+      } else {
+        banner.className = 'mg-alert is-warn';
+        banner.innerHTML =
+          `<div class="mg-alert-body">` +
+            `<div class="mg-alert-title">你当前的客户端 IP：<span class="mg-ip">${MG.esc(clientIp || '未知')}</span> <span class="mg-badge is-warn" style="margin-left:6px">⚠ 未在白名单</span></div>` +
+            `<div class="mg-small mg-soft">你正在通过非白名单公网地址访问，建议先将当前 IP 加入白名单以防密码输错导致自锁。</div>` +
+          `</div>` +
+          (clientIp
+            ? `<div class="mg-alert-actions"><button type="button" class="mg-btn mg-btn-primary mg-btn-sm" id="lg-add-self-wl">一键将当前 IP 加入白名单</button></div>`
+            : '');
+        const selfBtn = banner.querySelector('#lg-add-self-wl');
+        if (selfBtn) {
+          selfBtn.addEventListener('click', () => addWhitelistCidr(clientIp));
+        }
+      }
+    }
+
+    // Dynamic LAN6_NETS
+    const lan6El = document.getElementById('lg-lan6-nets');
+    const lan6List = MG.list(d.lan6_nets);
+    if (lan6El) {
+      lan6El.innerHTML = lan6List.length
+        ? lan6List.map(net => `<span class="mg-ip">${MG.esc(net)}</span>`).join('')
+        : '<span class="mg-xs mg-muted">未探测到全局 IPv6 局域网前缀</span>';
+    }
+
+    // Custom whitelist
+    const wl = MG.list(d.config && d.config.whitelist);
+    const wlCount = document.getElementById('lg-wl-count');
+    if (wlCount) wlCount.textContent = `${wl.length} 条自定义`;
+
+    const chipsEl = document.getElementById('lg-wl-chips');
+    if (chipsEl) {
+      if (!wl.length) {
+        chipsEl.innerHTML = '<span class="mg-xs mg-muted">暂无自定义白名单条目</span>';
+      } else {
+        chipsEl.innerHTML = wl.map(cidr =>
+          `<span class="mg-chip is-active">` +
+            `<span class="mg-mono">${MG.esc(cidr)}</span>` +
+            `<button type="button" class="mg-chip-remove" data-wl-rm="${MG.esc(cidr)}" aria-label="移除 ${MG.esc(cidr)}">&times;</button>` +
+          `</span>`
+        ).join('');
+      }
+    }
+  }
+
+  function syncBulkBar() {
+    const bar = document.getElementById('lg-bulk-bar');
+    const cnt = document.getElementById('lg-bulk-count');
+    const n = state.selectedIps.size;
+    if (bar) bar.hidden = n === 0;
+    if (cnt) cnt.textContent = String(n);
+  }
+
+  function renderBannedTable(d) {
+    const wrap = document.getElementById('lg-banned-wrap');
+    if (!wrap) return;
+
+    if (state.bannedGeoTask && typeof state.bannedGeoTask.cancel === 'function') {
+      state.bannedGeoTask.cancel();
+      state.bannedGeoTask = null;
+    }
+
+    let items = MG.list(d.banned);
+    const rawQ = state.searchQuery.trim().toLowerCase();
+
+    // If search query is non-IP text (e.g. geo province/country or note), apply client-side filter
+    if (rawQ && !looksLikeIpQuery(rawQ)) {
+      items = items.filter(it => {
+        const geo = (MG.geo.getCached(it.ip) || '').toLowerCase();
+        const note = String(it.note || '').toLowerCase();
+        const ip = String(it.ip || '').toLowerCase();
+        return ip.includes(rawQ) || geo.includes(rawQ) || note.includes(rawQ);
+      });
+    }
+
+    // Keep pagination info updated
+    const page = Number(d.banned_page) || state.page;
+    const pages = Math.max(1, Number(d.banned_pages) || 1);
+    const total = Number(d.banned_total !== undefined ? d.banned_total : items.length) || 0;
+    state.page = Math.min(page, pages);
+
+    document.getElementById('lg-page-info').textContent = `第 ${state.page} / ${pages} 页（共 ${total} 条）`;
+    document.getElementById('lg-prev-page').disabled = state.page <= 1;
+    document.getElementById('lg-next-page').disabled = state.page >= pages;
+
+    // Prune selectedIps no longer present in visible items
+    const visibleSet = new Set(items.map(it => it.ip));
+    Array.from(state.selectedIps).forEach(ip => {
+      if (!visibleSet.has(ip)) state.selectedIps.delete(ip);
+    });
+    syncBulkBar();
+
+    if (!items.length) {
+      wrap.innerHTML =
+        `<div class="mg-empty">` +
+          `<div class="mg-empty-title">${rawQ || state.sourceFilter ? '没有匹配的已封禁 IP' : '当前没有被封禁的 IP'}</div>` +
+          `<div class="mg-empty-desc">${rawQ || state.sourceFilter ? '尝试清除搜索关键字或切换来源筛选。' : '当外部攻击源触发登录失败阈值或手动添加后，将展示在此列表。'}</div>` +
+        `</div>`;
+      return;
+    }
+
+    const allSelected = items.length > 0 && items.every(it => state.selectedIps.has(it.ip));
+
+    const rowsHtml = items.map(it => {
+      const ip = it.ip || '';
+      const src = it.source || it.kind || '';
+      const checked = state.selectedIps.has(ip) ? 'checked' : '';
+      const cachedGeo = MG.geo.getCached(ip);
+      const geoText = cachedGeo || (MG.geo.isPrivate(ip) ? '局域网/私网' : '查询中...');
+      const remText = it.remaining !== undefined ? MG.fmtDuration(it.remaining) : '--';
+      const expText = it.expire_at ? MG.fmtTime(it.expire_at) : '';
+      const logUrl = tabUrl('log') + '?source=login_guard&q=' + encodeURIComponent(ip);
+
+      return (
+        `<tr>` +
+          `<td class="mg-col-check"><input type="checkbox" data-ban-chk="${MG.esc(ip)}" ${checked} aria-label="选择 ${MG.esc(ip)}" /></td>` +
+          `<td data-label="IP 地址" class="mg-col-primary"><span class="mg-ip is-err">${MG.esc(ip)}</span></td>` +
+          `<td data-label="来源">${sourceBadgeHtml(src)}</td>` +
+          `<td data-label="归属地"><span class="mg-small mg-soft" data-geo-ip="${MG.esc(ip)}">${MG.esc(geoText)}</span></td>` +
+          `<td data-label="剩余时间">` +
+            `<div class="mg-mono mg-bold mg-small">${MG.esc(remText)}</div>` +
+            (expText ? `<div class="mg-xs mg-muted">到期 ${MG.esc(expText)}</div>` : '') +
+          `</td>` +
+          `<td data-label="备注"><span class="mg-small mg-muted">${MG.esc(it.note || '--')}</span></td>` +
+          `<td data-label="操作" class="mg-col-actions">` +
+            `<div class="mg-btn-group">` +
+              `<button type="button" class="mg-btn mg-btn-secondary mg-btn-xs" data-act="unban" data-ip="${MG.esc(ip)}">解封</button>` +
+              `<button type="button" class="mg-btn mg-btn-secondary mg-btn-xs" data-act="unban-wl" data-ip="${MG.esc(ip)}">解封并加白</button>` +
+              `<a class="mg-btn mg-btn-ghost mg-btn-xs" href="${MG.esc(logUrl)}">查日志</a>` +
+            `</div>` +
+          `</td>` +
+        `</tr>`
+      );
+    }).join('');
+
+    wrap.innerHTML =
+      `<table class="mg-table">` +
+        `<thead><tr>` +
+          `<th class="mg-col-check"><input type="checkbox" id="lg-chk-all" ${allSelected ? 'checked' : ''} aria-label="全选当前页" /></th>` +
+          `<th>IP 地址</th><th>来源</th><th>归属地</th><th>剩余时间</th><th>备注</th><th class="mg-col-actions">操作</th>` +
+        `</tr></thead>` +
+        `<tbody>${rowsHtml}</tbody>` +
+      `</table>`;
+
+    state.bannedGeoTask = MG.geo.fill(wrap);
+  }
+
+  function renderFailingTable(d) {
+    const wrap = document.getElementById('lg-failing-wrap');
+    if (!wrap) return;
+
+    if (state.failingGeoTask && typeof state.failingGeoTask.cancel === 'function') {
+      state.failingGeoTask.cancel();
+      state.failingGeoTask = null;
+    }
+
+    const items = MG.list(d.failing);
+    if (!items.length) {
+      wrap.innerHTML =
+        `<div class="mg-empty">` +
+          `<div class="mg-empty-desc">当前没有正在计数的异常登录来源。</div>` +
+        `</div>`;
+      return;
+    }
+
+    const cfg = d.config || {};
+    const defTh = Number(cfg.threshold) || 3;
+    const sshTh = Number(cfg.ssh_threshold) || defTh;
+    const luciTh = Number(cfg.luci_threshold) || defTh;
+
+    const rowsHtml = items.map(it => {
+      const ip = it.ip || '';
+      const src = String(it.source || it.kind || '').toLowerCase();
+      const th = src === 'ssh' ? sshTh : (src === 'luci' ? luciTh : defTh);
+      const count = Number(it.count) || 0;
+      const pct = Math.max(8, Math.min(100, Math.round((count / Math.max(1, th)) * 100)));
+      const cachedGeo = MG.geo.getCached(ip);
+      const geoText = cachedGeo || (MG.geo.isPrivate(ip) ? '局域网/私网' : '查询中...');
+      const remText = it.remaining !== undefined ? MG.fmtDuration(it.remaining) : '--';
+
+      return (
+        `<tr>` +
+          `<td data-label="IP 地址" class="mg-col-primary"><span class="mg-ip">${MG.esc(ip)}</span></td>` +
+          `<td data-label="来源">${sourceBadgeHtml(src)}</td>` +
+          `<td data-label="失败次数 / 阈值">` +
+            `<div class="lg-count-meter">` +
+              `<span class="mg-mono mg-bold ${count >= th - 1 ? 'mg-err' : 'mg-warn'}">${count} / ${th}</span>` +
+              `<span class="mg-progress mg-progress-sm lg-mini-bar"><span class="mg-progress-bar ${count >= th - 1 ? 'is-err' : 'is-warn'}" style="width:${pct}%"></span></span>` +
+            `</div>` +
+          `</td>` +
+          `<td data-label="归属地"><span class="mg-small mg-soft" data-geo-ip="${MG.esc(ip)}">${MG.esc(geoText)}</span></td>` +
+          `<td data-label="剩余窗口" class="mg-mono mg-small mg-muted">${MG.esc(remText)}</td>` +
+          `<td data-label="操作" class="mg-col-actions">` +
+            `<div class="mg-btn-group">` +
+              `<button type="button" class="mg-btn mg-btn-danger-outline mg-btn-xs" data-fail-act="ban" data-ip="${MG.esc(ip)}">立即封禁</button>` +
+              `<button type="button" class="mg-btn mg-btn-secondary mg-btn-xs" data-fail-act="reset" data-ip="${MG.esc(ip)}">清除计数</button>` +
+              `<button type="button" class="mg-btn mg-btn-ghost mg-btn-xs" data-fail-act="wl" data-ip="${MG.esc(ip)}">加白名单</button>` +
+            `</div>` +
+          `</td>` +
+        `</tr>`
+      );
+    }).join('');
+
+    wrap.innerHTML =
+      `<table class="mg-table">` +
+        `<thead><tr><th>IP 地址</th><th>来源</th><th>失败次数 / 阈值</th><th>归属地</th><th>剩余窗口时间</th><th class="mg-col-actions">操作</th></tr></thead>` +
+        `<tbody>${rowsHtml}</tbody>` +
+      `</table>`;
+
+    state.failingGeoTask = MG.geo.fill(wrap);
+  }
+
+  /* ============== 3. API Actions ============== */
+
+  async function loadStatus(forceConfig) {
+    if (state.loading) return;
+    state.loading = true;
+    try {
+      const q = state.searchQuery.trim();
+      const params = {
+        q: q && looksLikeIpQuery(q) ? q : '',
+        source: state.sourceFilter,
+        page: state.page,
+        limit: state.limit
+      };
+      const res = await MG.get('lg_status', params, {
+        arrayFields: ['lan6_nets', 'banned', 'failing']
+      });
+      if (!res || res._networkError || res._ok === false) {
+        if (!state.data) {
+          MG.toast('err', (res && res.message) || '读取登录防护状态失败');
+        }
+        return;
+      }
+      if (res.config && res.config.whitelist !== undefined) {
+        res.config.whitelist = MG.list(res.config.whitelist);
+      }
+      state.data = res;
+      hydrateConfig(res.config, !!forceConfig);
+      renderSummary(res);
+      renderWhitelist(res);
+      renderBannedTable(res);
+      renderFailingTable(res);
+    } finally {
+      state.loading = false;
+    }
+  }
+
+  async function addWhitelistCidr(cidr) {
+    const val = String(cidr || '').trim();
+    if (!val) {
+      MG.toast('warn', '请输入要加入白名单的 IP 或 CIDR');
+      return false;
+    }
+    const res = await MG.post('lg_whitelist_add', { cidr: val });
+    if (res && res.success !== false && !res._networkError) {
+      MG.toast('ok', res.message || `已将 ${val} 加入白名单`);
+      const input = document.getElementById('lg-wl-input');
+      if (input && input.value.trim() === val) input.value = '';
+      await loadStatus(true);
+      return true;
+    }
+    MG.toast('err', (res && res.message) || `添加白名单 ${val} 失败`);
+    return false;
+  }
+
+  async function removeWhitelistCidr(cidr) {
+    if (!cidr) return;
+    const selfIp = (state.data && state.data.client_ip) || window.MG_CLIENT_IP || '';
+    const ok = await MG.confirm({
+      title: '移除白名单条目',
+      danger: selfIp && (cidr === selfIp || cidr.startsWith(selfIp + '/')),
+      warning: selfIp && (cidr === selfIp || cidr.startsWith(selfIp + '/'))
+        ? `警告：${cidr} 可能正在保护你当前的客户端 IP（${selfIp}），移除后输错密码可能触发封禁。`
+        : undefined,
+      message: `确认从白名单移除 ${cidr} 吗？`,
+      confirmText: '确认移除',
+      cancelText: '取消'
+    });
+    if (!ok) return;
+
+    const res = await MG.post('lg_whitelist_remove', { cidr });
+    if (res && res.success !== false && !res._networkError) {
+      MG.toast('ok', res.message || `已移除白名单 ${cidr}`);
+      loadStatus(true);
+    } else {
+      MG.toast('err', (res && res.message) || '移除白名单失败');
+    }
+  }
+
+  function openManualBanModal(prefillIp) {
+    let selectedDuration = 43200;
+    const selfIp = (state.data && state.data.client_ip) || window.MG_CLIENT_IP || '';
+
+    const bodyHtml =
+      `<div class="mg-stack">` +
+        `<div class="mg-field">` +
+          `<label class="mg-label" for="lg-m-ip">目标 IP 地址 <span class="is-req">*</span></label>` +
+          `<input type="text" id="lg-m-ip" class="mg-input mg-input-full mg-mono" placeholder="输入 IPv4 或 IPv6，例如 203.0.113.88 或 2001:db8::1" value="${MG.esc(prefillIp || '')}" />` +
+          `<div id="lg-m-ip-warn" class="mg-field-error" hidden></div>` +
+        `</div>` +
+        `<div class="mg-field">` +
+          `<label class="mg-label">封禁时长</label>` +
+          `<div class="mg-chips" id="lg-m-dur-chips">` +
+            `<button type="button" class="mg-chip" data-dur="3600">1h</button>` +
+            `<button type="button" class="mg-chip is-active" data-dur="43200">12h</button>` +
+            `<button type="button" class="mg-chip" data-dur="86400">24h</button>` +
+            `<button type="button" class="mg-chip" data-dur="604800">7d</button>` +
+            `<button type="button" class="mg-chip" data-dur="custom">自定义</button>` +
+          `</div>` +
+          `<div id="lg-m-custom-wrap" class="mg-row" style="margin-top:6px" hidden>` +
+            `<input type="number" id="lg-m-custom-sec" class="mg-input" style="width:140px" min="60" max="2592000" value="43200" />` +
+            `<span class="mg-xs mg-muted">秒（60 秒 – 30 天）</span>` +
+          `</div>` +
+        `</div>` +
+        `<div class="mg-field">` +
+          `<label class="mg-label" for="lg-m-note">备注（可选）</label>` +
+          `<input type="text" id="lg-m-note" class="mg-input mg-input-full" maxlength="160" placeholder="例如：持续扫描 SSH 端口" />` +
+        `</div>` +
+      `</div>`;
+
+    const m = MG.modal({
+      title: '手动封禁 IP',
+      subtitle: '立即加入防火墙黑名单集合，后端自动校验防自封保护',
+      size: 'sm',
+      body: bodyHtml,
+      footer: [
+        { label: '取消', cls: 'mg-btn-secondary' },
+        {
+          id: 'lg-m-submit',
+          label: '立即封禁',
+          danger: true,
+          onClick: async (inst, btn) => {
+            const ip = (inst.q('#lg-m-ip').value || '').trim();
+            const note = (inst.q('#lg-m-note').value || '').trim();
+            const isCustom = selectedDuration === 'custom';
+            const dur = isCustom
+              ? (parseInt(inst.q('#lg-m-custom-sec').value, 10) || 43200)
+              : selectedDuration;
+            if (!ip) {
+              inst.setStatus('请输入有效的 IPv4 或 IPv6 地址', 'err');
+              inst.q('#lg-m-ip').focus();
+              return;
+            }
+            if (dur < 60 || dur > 2592000) {
+              inst.setStatus('封禁时长需在 60 秒至 30 天之间', 'err');
+              return;
+            }
+            btn.disabled = true;
+            btn.textContent = '封禁中...';
+            inst.setStatus('正在写入防火墙规则...', 'info');
+            const res = await MG.post('lg_ban', { ip, duration: dur, note });
+            if (res && res.success !== false && !res._networkError) {
+              inst.close();
+              MG.toast('ok', res.message || `已封禁 ${ip}（${MG.fmtDuration(dur)}）`);
+              loadStatus(false);
+            } else {
+              btn.disabled = false;
+              btn.textContent = '立即封禁';
+              inst.setStatus((res && res.message) || '封禁失败，请检查 IP 格式或白名单状态', 'err');
+            }
+          }
+        }
+      ]
+    });
+
+    const ipInput = m.q('#lg-m-ip');
+    const warnEl = m.q('#lg-m-ip-warn');
+    const checkIpWarn = () => {
+      const v = ipInput.value.trim();
+      if (v && selfIp && v === selfIp) {
+        warnEl.hidden = false;
+        warnEl.textContent = '警告：这是你当前的客户端 IP，后端会拒绝自封操作。';
+      } else if (v && MG.geo.isPrivate(v)) {
+        warnEl.hidden = false;
+        warnEl.textContent = '提示：该 IP 属于私有局域网地址，默认受豁免保护。';
+      } else {
+        warnEl.hidden = true;
+      }
+    };
+    ipInput.addEventListener('input', checkIpWarn);
+    checkIpWarn();
+
+    const chipsBox = m.q('#lg-m-dur-chips');
+    const customWrap = m.q('#lg-m-custom-wrap');
+    chipsBox.addEventListener('click', e => {
+      const chip = e.target.closest('[data-dur]');
+      if (!chip) return;
+      const val = chip.getAttribute('data-dur');
+      chipsBox.querySelectorAll('.mg-chip').forEach(c => c.classList.toggle('is-active', c === chip));
+      if (val === 'custom') {
+        selectedDuration = 'custom';
+        customWrap.hidden = false;
+        m.q('#lg-m-custom-sec').focus();
+      } else {
+        selectedDuration = parseInt(val, 10) || 43200;
+        customWrap.hidden = true;
+      }
+    });
+  }
+
+  async function unbanIps(ips, alsoWhitelist) {
+    const arr = Array.isArray(ips) ? ips.filter(Boolean) : [ips].filter(Boolean);
+    if (!arr.length) return;
+
+    if (alsoWhitelist && arr.length === 1) {
+      const added = await addWhitelistCidr(arr[0]);
+      if (!added) return;
+    }
+
+    const payload = arr.length === 1 ? { ip: arr[0] } : { ips: arr };
+    const res = await MG.post('lg_unban', payload);
+    if (res && res.success !== false && !res._networkError) {
+      arr.forEach(ip => state.selectedIps.delete(ip));
+      syncBulkBar();
+      MG.toast('ok', res.message || (arr.length === 1 ? `已解封 ${arr[0]}` : `已批量解封 ${arr.length} 个 IP`));
+      loadStatus(false);
+    } else {
+      MG.toast('err', (res && res.message) || '解封操作失败');
+    }
+  }
+
+  async function flushAllBans() {
+    const total = Number(state.data && state.data.banned_total) || 0;
+    const ok = await MG.confirm({
+      title: '清空全部已封禁 IP',
+      danger: true,
+      warning: `即将立即解除全部 ${total} 个被封禁 IP 的防火墙拦截，此操作不可撤销。`,
+      message: '确认要清空登录防护黑名单吗？',
+      confirmText: '确认清空',
+      cancelText: '取消'
+    });
+    if (!ok) return;
+
+    let res = await MG.post('lg_flush', {});
+    if (res && res._status === 404) {
+      const allIps = MG.list(state.data && state.data.banned).map(it => it.ip).filter(Boolean);
+      if (allIps.length) res = await MG.post('lg_unban', { ips: allIps });
+    }
+    if (res && res.success !== false && !res._networkError) {
+      state.selectedIps.clear();
+      syncBulkBar();
+      MG.toast('ok', res.message || '已清空全部封禁记录');
+      loadStatus(false);
+    } else {
+      MG.toast('err', (res && res.message) || '清空封禁失败');
+    }
+  }
+
+  async function resetFailingCount(ip) {
+    if (!ip) return;
+    const res = await MG.post('lg_reset_count', { ip });
+    if (res && res.success !== false && !res._networkError) {
+      MG.toast('ok', res.message || `已清除 ${ip} 的失败计数`);
+      loadStatus(false);
+    } else {
+      MG.toast('err', (res && res.message) || '清除计数失败');
+    }
+  }
+
+  /* ============== 4. Events & Polling ============== */
+
+  function bindEvents() {
+    document.getElementById('lg-refresh').addEventListener('click', () => loadStatus(true));
+    document.getElementById('lg-open-ban-modal').addEventListener('click', () => openManualBanModal(''));
+    document.getElementById('lg-ban-btn-2').addEventListener('click', () => openManualBanModal(''));
+    document.getElementById('lg-save-btn').addEventListener('click', () => {
+      debouncedSavePolicy.cancel();
+      savePolicy(false);
+    });
+
+    // Instant save on switches
+    ['lg-enabled', 'lg-ssh-enabled', 'lg-luci-enabled', 'lg-recidive', 'lg-notify-enabled'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('change', () => {
+          debouncedSavePolicy.cancel();
+          savePolicy(false);
+        });
+      }
+    });
+
+    // Debounced instant save on numeric inputs
+    ['lg-ssh-threshold', 'lg-luci-threshold', 'lg-window', 'lg-bantime', 'lg-notify-window'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('change', () => debouncedSavePolicy());
+      }
+    });
+
+    // Preset chips for window & bantime
+    document.getElementById('lg-window-chips').addEventListener('click', e => {
+      const chip = e.target.closest('[data-val]');
+      if (!chip) return;
+      document.getElementById('lg-window').value = chip.getAttribute('data-val');
+      debouncedSavePolicy.cancel();
+      savePolicy(false);
+    });
+    document.getElementById('lg-bantime-chips').addEventListener('click', e => {
+      const chip = e.target.closest('[data-val]');
+      if (!chip) return;
+      document.getElementById('lg-bantime').value = chip.getAttribute('data-val');
+      debouncedSavePolicy.cancel();
+      savePolicy(false);
+    });
+
+    // Whitelist add / remove
+    document.getElementById('lg-wl-add-btn').addEventListener('click', () => {
+      addWhitelistCidr(document.getElementById('lg-wl-input').value);
+    });
+    document.getElementById('lg-wl-input').addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addWhitelistCidr(e.currentTarget.value);
+      }
+    });
+    document.getElementById('lg-wl-chips').addEventListener('click', e => {
+      const btn = e.target.closest('[data-wl-rm]');
+      if (btn) removeWhitelistCidr(btn.getAttribute('data-wl-rm'));
+    });
+
+    // Banned source pills
+    const srcPills = document.getElementById('lg-source-pills');
+    srcPills.addEventListener('click', e => {
+      const pill = e.target.closest('[data-src]');
+      if (!pill) return;
+      state.sourceFilter = pill.getAttribute('data-src') || '';
+      state.page = 1;
+      srcPills.querySelectorAll('.mg-pill').forEach(p => p.classList.toggle('is-active', p === pill));
+      loadStatus(false);
+    });
+
+    // Banned search (debounced)
+    const onSearch = MG.debounce(() => {
+      state.searchQuery = document.getElementById('lg-search').value;
+      state.page = 1;
+      loadStatus(false);
+    }, 260);
+    document.getElementById('lg-search').addEventListener('input', onSearch);
+
+    // Pagination & page size
+    document.getElementById('lg-prev-page').addEventListener('click', () => {
+      if (state.page > 1) { state.page--; loadStatus(false); }
+    });
+    document.getElementById('lg-next-page').addEventListener('click', () => {
+      const pages = Math.max(1, Number(state.data && state.data.banned_pages) || 1);
+      if (state.page < pages) { state.page++; loadStatus(false); }
+    });
+    document.getElementById('lg-page-size').addEventListener('change', e => {
+      state.limit = parseInt(e.currentTarget.value, 10) || 20;
+      state.page = 1;
+      loadStatus(false);
+    });
+
+    // Bulk bar
+    document.getElementById('lg-bulk-unban').addEventListener('click', async () => {
+      const ips = Array.from(state.selectedIps);
+      if (!ips.length) return;
+      const ok = await MG.confirm({
+        title: `批量解封 ${ips.length} 个 IP`,
+        danger: true,
+        message: `确认解封选中的 ${ips.length} 个 IP 吗？\n${ips.slice(0, 8).join(', ')}${ips.length > 8 ? ' 等...' : ''}`,
+        confirmText: '确认批量解封',
+        cancelText: '取消'
+      });
+      if (ok) unbanIps(ips, false);
+    });
+    document.getElementById('lg-bulk-clear').addEventListener('click', () => {
+      state.selectedIps.clear();
+      syncBulkBar();
+      document.querySelectorAll('#lg-banned-wrap input[type="checkbox"]').forEach(c => { c.checked = false; });
+    });
+
+    document.getElementById('lg-flush-btn').addEventListener('click', flushAllBans);
+
+    // Delegated actions inside banned table
+    const bannedWrap = document.getElementById('lg-banned-wrap');
+    bannedWrap.addEventListener('change', e => {
+      if (e.target.id === 'lg-chk-all') {
+        const checked = e.target.checked;
+        bannedWrap.querySelectorAll('[data-ban-chk]').forEach(chk => {
+          chk.checked = checked;
+          const ip = chk.getAttribute('data-ban-chk');
+          if (checked) state.selectedIps.add(ip);
+          else state.selectedIps.delete(ip);
+        });
+        syncBulkBar();
+        return;
+      }
+      const ip = e.target.getAttribute && e.target.getAttribute('data-ban-chk');
+      if (ip) {
+        if (e.target.checked) state.selectedIps.add(ip);
+        else state.selectedIps.delete(ip);
+        const allBoxes = Array.from(bannedWrap.querySelectorAll('[data-ban-chk]'));
+        const allChk = bannedWrap.querySelector('#lg-chk-all');
+        if (allChk) allChk.checked = allBoxes.length > 0 && allBoxes.every(b => b.checked);
+        syncBulkBar();
+      }
+    });
+
+    bannedWrap.addEventListener('click', async e => {
+      const btn = e.target.closest('[data-act]');
+      if (!btn) return;
+      const act = btn.getAttribute('data-act');
+      const ip = btn.getAttribute('data-ip');
+      if (!ip) return;
+      if (act === 'unban') {
+        unbanIps([ip], false);
+      } else if (act === 'unban-wl') {
+        const ok = await MG.confirm({
+          title: `解封并加入白名单`,
+          message: `将 ${ip} 解除封禁并永久加入白名单（此后不再被自动封禁），确认继续？`,
+          confirmText: '确认执行',
+          cancelText: '取消'
+        });
+        if (ok) unbanIps([ip], true);
+      }
+    });
+
+    // Delegated actions inside failing table
+    const failWrap = document.getElementById('lg-failing-wrap');
+    failWrap.addEventListener('click', async e => {
+      const btn = e.target.closest('[data-fail-act]');
+      if (!btn) return;
+      const act = btn.getAttribute('data-fail-act');
+      const ip = btn.getAttribute('data-ip');
+      if (!ip) return;
+      if (act === 'ban') {
+        openManualBanModal(ip);
+      } else if (act === 'reset') {
+        resetFailingCount(ip);
+      } else if (act === 'wl') {
+        const added = await addWhitelistCidr(ip);
+        if (added) resetFailingCount(ip);
+      }
+    });
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      if (!document.hidden && !state.saving) loadStatus(false);
+    }, 6000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) loadStatus(false);
+    });
+  }
+
+  initStatic();
+  bindEvents();
+  loadStatus(true);
+  startPolling();
+})();
+</script>
+<%+footer%>

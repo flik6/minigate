@@ -1,0 +1,3244 @@
+<%+header%>
+<%+minigate/head%>
+<style>
+/* Proxy Page Scoped Refinements (built on --mg-* tokens) */
+.mg-proxy-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 2px;
+  font-size: var(--mg-text-sm);
+  color: var(--mg-text-muted);
+}
+.mg-proxy-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.mg-proxy-ports {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.mg-proxy-port-tag {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: var(--mg-radius-xs);
+  background: var(--mg-surface-muted);
+  border: 1px solid var(--mg-border-soft);
+  font-family: var(--mg-font-mono);
+  font-size: var(--mg-text-xs);
+  color: var(--mg-text-soft);
+}
+
+/* Collapsible Alert Strip */
+.mg-proxy-alert-box {
+  border-radius: var(--mg-radius);
+  border: 1px solid var(--mg-warn-border);
+  border-left: 4px solid var(--mg-warn);
+  background: var(--mg-surface);
+  box-shadow: var(--mg-shadow-sm);
+  overflow: hidden;
+}
+.mg-proxy-alert-box.has-err {
+  border-color: var(--mg-err-border);
+  border-left-color: var(--mg-err);
+}
+.mg-proxy-alert-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 14px !important;
+  border: 0 !important;
+  background: linear-gradient(90deg, var(--mg-warn-bg) 0%, var(--mg-surface) 180px) !important;
+  color: var(--mg-text) !important;
+  font-family: inherit;
+  font-size: var(--mg-text-base);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: none !important;
+}
+.mg-proxy-alert-box.has-err .mg-proxy-alert-head {
+  background: linear-gradient(90deg, var(--mg-err-bg) 0%, var(--mg-surface) 180px) !important;
+}
+.mg-proxy-alert-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--mg-border-soft);
+  background: var(--mg-surface);
+}
+.mg-proxy-alert-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--mg-border-soft);
+  font-size: var(--mg-text-sm);
+  color: var(--mg-text-soft);
+  transition: background var(--mg-transition);
+}
+.mg-proxy-alert-item:last-child {
+  border-bottom: 0;
+}
+.mg-proxy-alert-item.is-clickable {
+  cursor: pointer;
+}
+.mg-proxy-alert-item.is-clickable:hover {
+  background: var(--mg-surface-hover);
+  color: var(--mg-text);
+}
+
+/* Filter Toolbar */
+.mg-proxy-toolbar-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--mg-radius);
+  background: var(--mg-surface);
+  border: 1px solid var(--mg-border);
+  box-shadow: var(--mg-shadow-sm);
+}
+.mg-proxy-search {
+  flex: 1 1 220px;
+  min-width: 180px;
+  max-width: 340px;
+}
+
+/* Table Cells & Micro-Badges */
+.mg-proxy-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 140px;
+}
+.mg-proxy-name-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.mg-proxy-rule-name {
+  font-weight: 600;
+  color: var(--mg-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+.mg-proxy-addr-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 210px;
+}
+.mg-proxy-url-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.mg-proxy-url-link {
+  font-family: var(--mg-font-mono);
+  font-size: var(--mg-text-sm);
+  font-weight: 600;
+  color: var(--mg-link);
+  text-decoration: none;
+  word-break: break-all;
+}
+.mg-proxy-url-link:hover {
+  text-decoration: underline;
+}
+.mg-proxy-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0 !important;
+  border: 1px solid transparent !important;
+  border-radius: var(--mg-radius-xs) !important;
+  background: transparent !important;
+  color: var(--mg-text-muted) !important;
+  font-size: 12px;
+  cursor: pointer;
+  flex: 0 0 auto;
+  box-shadow: none !important;
+  transition: all var(--mg-transition);
+}
+.mg-proxy-copy-btn:hover {
+  border-color: var(--mg-border) !important;
+  background: var(--mg-surface-muted) !important;
+  color: var(--mg-primary) !important;
+}
+.mg-proxy-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.mg-tag-micro {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: var(--mg-radius-xs);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: var(--mg-muted-bg);
+  color: var(--mg-text-soft);
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.mg-tag-micro.is-ok { background: var(--mg-ok-bg); color: var(--mg-ok); border-color: var(--mg-ok-border); }
+.mg-tag-micro.is-info { background: var(--mg-info-bg); color: var(--mg-info); border-color: var(--mg-info-border); }
+.mg-tag-micro.is-warn { background: var(--mg-warn-bg); color: var(--mg-warn); border-color: var(--mg-warn-border); }
+.mg-tag-micro.is-err { background: var(--mg-err-bg); color: var(--mg-err); border-color: var(--mg-err-border); }
+.mg-tag-micro.is-accent { background: var(--mg-accent-soft); color: var(--mg-accent); }
+.mg-tag-micro.is-primary { background: var(--mg-primary-soft); color: var(--mg-primary); }
+
+.mg-proxy-target-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 165px;
+}
+.mg-proxy-probe-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--mg-text-xs);
+  color: var(--mg-text-muted);
+}
+
+.mg-proxy-cert-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 145px;
+}
+.mg-proxy-acl-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 115px;
+}
+
+/* Row highlight flash when jumped from alert */
+@keyframes mg-proxy-row-flash {
+  0% { box-shadow: inset 4px 0 0 var(--mg-warn); background: var(--mg-warn-bg); }
+  50% { box-shadow: inset 4px 0 0 var(--mg-err); background: var(--mg-err-bg); }
+  100% { box-shadow: inset 4px 0 0 var(--mg-warn); background: var(--mg-warn-bg); }
+}
+.mg-table tbody tr.mg-proxy-flash td {
+  animation: mg-proxy-row-flash 0.9s ease 2;
+  background: var(--mg-warn-bg) !important;
+}
+
+/* Group Accordion */
+.mg-proxy-group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--mg-text) !important;
+  padding: 0 !important;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: none !important;
+}
+.mg-proxy-chevron {
+  display: inline-block;
+  width: 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--mg-text-muted);
+  transition: transform var(--mg-transition);
+}
+.mg-group-card.is-collapsed .mg-proxy-chevron {
+  transform: rotate(-90deg);
+}
+.mg-group-card.is-collapsed .mg-group-head {
+  border-bottom: 0;
+}
+
+/* Floating Portal Dropdown (never clipped by table/panel overflow) */
+.mg-proxy-float-menu {
+  position: fixed;
+  z-index: 10150;
+  min-width: 168px;
+  padding: 5px;
+  border-radius: var(--mg-radius-sm);
+  border: 1px solid var(--mg-border);
+  background: var(--mg-surface);
+  box-shadow: var(--mg-shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Modal Preview & Form Helpers */
+.mg-proxy-preview-arrow {
+  display: inline-block;
+  margin: 0 10px;
+  color: var(--mg-primary);
+  font-weight: 700;
+}
+.mg-proxy-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mg-proxy-inline-row > .mg-input,
+.mg-proxy-inline-row > .mg-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.mg-proxy-preset-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mg-proxy-domain-concat {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  width: 100%;
+}
+.mg-proxy-domain-concat .mg-input {
+  border-top-right-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+  flex: 1 1 130px;
+}
+.mg-proxy-domain-suffix {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--mg-border);
+  border-left: 0;
+  border-radius: 0 var(--mg-radius-sm) var(--mg-radius-sm) 0;
+  background: var(--mg-surface-muted);
+  color: var(--mg-text-soft);
+  font-family: var(--mg-font-mono);
+  font-size: var(--mg-text-sm);
+  white-space: nowrap;
+}
+.mg-proxy-subtable-row {
+  display: grid;
+  grid-template-columns: auto 92px minmax(110px, 1fr) 88px minmax(110px, 1fr) 74px minmax(90px, 1fr) auto auto;
+  gap: 6px;
+  align-items: center;
+  padding: 8px;
+  border: 1px solid var(--mg-border-soft);
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-surface-muted);
+}
+.mg-proxy-kv-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(160px, 1.5fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.mg-proxy-cert-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--mg-radius-sm);
+  border: 1px solid var(--mg-border);
+  background: var(--mg-surface-muted);
+}
+.mg-proxy-cert-card.is-ok { border-color: var(--mg-ok-border); background: var(--mg-ok-bg); }
+.mg-proxy-cert-card.is-warn { border-color: var(--mg-warn-border); background: var(--mg-warn-bg); }
+.mg-proxy-cert-card.is-err { border-color: var(--mg-err-border); background: var(--mg-err-bg); }
+
+.mg-proxy-hosts-list {
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: var(--mg-radius-sm);
+  border: 1px solid var(--mg-border);
+  background: var(--mg-log-bg);
+  font-family: var(--mg-font-mono);
+  font-size: var(--mg-text-xs);
+  color: var(--mg-log-text);
+  line-height: 1.65;
+}
+
+@media (max-width: 768px) {
+  .mg-proxy-search { max-width: none; width: 100%; }
+  .mg-proxy-name-cell { min-width: 0; width: 100%; }
+  .mg-proxy-rule-name { max-width: none; }
+  .mg-proxy-addr-cell,
+  .mg-proxy-target-cell,
+  .mg-proxy-cert-cell,
+  .mg-proxy-acl-cell { min-width: 0; align-items: flex-end; text-align: right; }
+  .mg-proxy-url-row { justify-content: flex-end; }
+  .mg-proxy-tags { justify-content: flex-end; }
+  .mg-proxy-subtable-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mg-proxy-kv-row {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
+
+<div class="mg-app" id="mg-proxy-app">
+  <!-- 1. 顶栏状态与操作区 -->
+  <div class="mg-page-head">
+    <div class="mg-page-head-main">
+      <div class="mg-page-title-row">
+        <h2 class="mg-page-title">反向代理</h2>
+        <span id="mg-proxy-status-badge" class="mg-badge is-muted">
+          <span class="mg-dot is-muted"></span>正在加载...
+        </span>
+      </div>
+      <div id="mg-proxy-summary" class="mg-proxy-meta">
+        <span class="mg-proxy-meta-item">正在读取代理规则与监听状态...</span>
+      </div>
+    </div>
+    <div class="mg-page-actions">
+      <button type="button" class="mg-btn mg-btn-primary" id="mg-btn-add">+ 添加代理规则</button>
+      <button type="button" class="mg-btn mg-btn-secondary" id="mg-btn-global">全局网络与安全</button>
+      <button type="button" class="mg-btn mg-btn-secondary" id="mg-btn-preview">配置预览与预检</button>
+      <button type="button" class="mg-btn mg-btn-secondary" id="mg-btn-reload">重载</button>
+    </div>
+  </div>
+
+  <!-- 可点击折叠的告警条 -->
+  <div id="mg-proxy-alerts" hidden></div>
+
+  <!-- 2. 筛选、视图切换与批量操作栏 -->
+  <div class="mg-proxy-toolbar-card" id="mg-proxy-toolbar-wrap">
+    <div class="mg-toolbar">
+      <input type="search" id="mg-proxy-search" class="mg-input mg-proxy-search" placeholder="搜索备注名、域名、上游地址或端口..." aria-label="搜索代理规则" />
+      <div class="mg-pills" id="mg-proxy-pills" role="tablist" aria-label="状态筛选">
+        <button type="button" class="mg-pill is-active" data-filter="all">全部 <span class="mg-pill-count" data-count="all">0</span></button>
+        <button type="button" class="mg-pill" data-filter="enabled">已启用 <span class="mg-pill-count" data-count="enabled">0</span></button>
+        <button type="button" class="mg-pill" data-filter="disabled">已停用 <span class="mg-pill-count" data-count="disabled">0</span></button>
+        <button type="button" class="mg-pill" data-filter="error">异常 <span class="mg-pill-count" data-count="error">0</span></button>
+      </div>
+      <div class="mg-segmented" id="mg-proxy-view-switch" role="group" aria-label="视图切换">
+        <button type="button" class="mg-seg-btn is-active" data-view="flat">平铺列表</button>
+        <button type="button" class="mg-seg-btn" data-view="grouped">按主域名分组</button>
+      </div>
+    </div>
+
+    <div class="mg-bulk-bar" id="mg-proxy-bulk-bar" hidden>
+      <div class="mg-row">
+        <strong id="mg-bulk-count">已选 0 条规则</strong>
+        <button type="button" class="mg-btn mg-btn-xs mg-btn-ghost" id="mg-bulk-clear">取消选择</button>
+      </div>
+      <div class="mg-btn-group">
+        <button type="button" class="mg-btn mg-btn-sm mg-btn-secondary" data-bulk="enable">批量启用</button>
+        <button type="button" class="mg-btn mg-btn-sm mg-btn-secondary" data-bulk="disable">批量停用</button>
+        <button type="button" class="mg-btn mg-btn-sm mg-btn-secondary" data-bulk="port">批量改端口</button>
+        <button type="button" class="mg-btn mg-btn-sm mg-btn-secondary" data-bulk="access">批量改访问策略</button>
+        <button type="button" class="mg-btn mg-btn-sm mg-btn-danger-outline" data-bulk="delete">批量删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. 规则列表容器 -->
+  <div id="mg-proxy-content">
+    <div class="mg-panel">
+      <div class="mg-empty">
+        <span class="mg-spin"></span>
+        <div class="mg-empty-desc">正在加载反向代理规则...</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="text/javascript">
+(function () {
+  'use strict';
+
+  const MG = window.MG;
+  if (!MG) return;
+
+  const BASE_URL = String(window.MG_BASE || '/cgi-bin/luci/admin/services/minigate').replace(/\/+$/, '');
+  const MULTI_TLDS = new Set([
+    'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'ac.cn',
+    'co.uk', 'org.uk', 'gov.uk', 'co.jp', 'ne.jp', 'or.jp',
+    'com.hk', 'com.tw', 'com.au', 'com.sg', 'co.kr'
+  ]);
+
+  const PRESETS = {
+    web: {
+      label: '通用 Web（含 WS）',
+      patch: {
+        websocket: 1,
+        max_body_size: '100m',
+        connect_timeout: '10s',
+        read_timeout: '300s',
+        send_timeout: '300s',
+        buffering: 0,
+        request_buffering: ''
+      }
+    },
+    nas: {
+      label: 'NAS 大文件上传(10G)',
+      patch: {
+        websocket: 1,
+        max_body_size: '10g',
+        connect_timeout: '30s',
+        read_timeout: '1800s',
+        send_timeout: '1800s',
+        buffering: 0,
+        request_buffering: '0'
+      }
+    },
+    media: {
+      label: '影音流媒体(关缓冲)',
+      patch: {
+        websocket: 1,
+        max_body_size: '1g',
+        connect_timeout: '15s',
+        read_timeout: '3600s',
+        send_timeout: '3600s',
+        buffering: 0,
+        request_buffering: '0'
+      }
+    },
+    grpc: {
+      label: 'gRPC 服务',
+      patch: {
+        target_scheme: 'grpc',
+        http2: 1,
+        websocket: 0,
+        max_body_size: '100m',
+        connect_timeout: '15s',
+        read_timeout: '3600s',
+        send_timeout: '3600s',
+        buffering: 0,
+        request_buffering: '0'
+      }
+    },
+    ha: {
+      label: 'Home Assistant',
+      patch: {
+        websocket: 1,
+        max_body_size: '512m',
+        connect_timeout: '15s',
+        read_timeout: '3600s',
+        send_timeout: '3600s',
+        buffering: 0,
+        request_buffering: '0'
+      }
+    }
+  };
+
+  const state = {
+    loading: true,
+    nginxRunning: false,
+    warnings: [],
+    ports: [],
+    global: {
+      ipv6_listen: 0,
+      http_redirect: 0,
+      lan_dns: 0,
+      lan_ip: '',
+      lan_ip6: '',
+      access_enabled: 0,
+      access_regions: [],
+      access_whitelist: [],
+      default_max_body_size: '100m',
+      default_read_timeout: '300s'
+    },
+    lanHosts: [],
+    ddnsDomains: [],
+    certs: [],
+    sites: [],
+    filter: 'all',
+    search: '',
+    viewMode: 'flat',
+    alertsOpen: false,
+    selectedIds: new Set(),
+    collapsedGroups: new Set(),
+    probeCache: Object.create(null),
+    activeDropdown: null
+  };
+
+  /* ============== Utilities & Normalization ============== */
+
+  function toBool(v) {
+    return v === true || v === 1 || v === '1' || v === 'true';
+  }
+
+  function toInt(v, def) {
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) ? n : def;
+  }
+
+  function toTokens(val) {
+    if (Array.isArray(val)) {
+      return val.map(x => String(x || '').trim()).filter(Boolean);
+    }
+    if (typeof val === 'string') {
+      return val.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
+    }
+    return [];
+  }
+
+  function toLines(val) {
+    if (Array.isArray(val)) {
+      return val.map(x => String(x || '').trim()).filter(Boolean);
+    }
+    if (typeof val === 'string') {
+      return val.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    }
+    return [];
+  }
+
+  function escapeAttrSel(s) {
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+      return CSS.escape(String(s));
+    }
+    return String(s).replace(/["\\]/g, '\\$&');
+  }
+
+  function pageUrl(path, query) {
+    let url = BASE_URL + '/' + String(path || '').replace(/^\/+/, '');
+    if (query && typeof query === 'object') {
+      const pairs = Object.keys(query)
+        .filter(k => query[k] !== undefined && query[k] !== null && query[k] !== '')
+        .map(k => encodeURIComponent(k) + '=' + encodeURIComponent(String(query[k])));
+      if (pairs.length) url += '?' + pairs.join('&');
+    }
+    return url;
+  }
+
+  function formatHost(addr) {
+    const a = String(addr || '').trim();
+    if (!a) return '';
+    if (a.includes(':') && !a.startsWith('[')) return '[' + a + ']';
+    return a;
+  }
+
+  function buildAccessUrl(site) {
+    const scheme = toBool(site.ssl) ? 'https' : 'http';
+    const domain = String(site.domain || '').trim() || 'example.com';
+    const port = toInt(site.listen_port, toBool(site.ssl) ? 443 : 80);
+    const omitPort = (scheme === 'https' && port === 443) || (scheme === 'http' && port === 80);
+    return scheme + '://' + domain + (omitPort ? '' : ':' + port);
+  }
+
+  function buildTargetUrl(site) {
+    const scheme = site.target_scheme || 'http';
+    const addr = formatHost(site.target_addr) || '127.0.0.1';
+    const port = toInt(site.target_port, 80);
+    return scheme + '://' + addr + ':' + port;
+  }
+
+  function getBaseDomain(domain) {
+    const d = String(domain || '').trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
+    if (!d) return '未分类';
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(d) || d.includes(':')) return d;
+    const parts = d.split('.').filter(Boolean);
+    if (parts.length <= 2) return d;
+    const last2 = parts.slice(-2).join('.');
+    if (MULTI_TLDS.has(last2) && parts.length >= 3) {
+      return parts.slice(-3).join('.');
+    }
+    return last2;
+  }
+
+  function sanMatchRank(domain, sans) {
+    const dom = String(domain || '').trim().toLowerCase().replace(/\.$/, '');
+    if (!dom) return 0;
+    const list = Array.isArray(sans) ? sans : toTokens(sans);
+    let best = 0;
+    for (let i = 0; i < list.length; i++) {
+      const s = String(list[i] || '').trim().toLowerCase().replace(/\.$/, '');
+      if (!s) continue;
+      if (s === dom) return 2;
+      if (s.startsWith('*.')) {
+        const base = s.slice(2);
+        if (base && dom.endsWith('.' + base)) {
+          const prefix = dom.slice(0, dom.length - base.length - 1);
+          if (prefix && !prefix.includes('.')) best = Math.max(best, 1);
+        }
+      }
+    }
+    return best;
+  }
+
+  function normalizeCert(c) {
+    if (!c || typeof c !== 'object') return null;
+    const domains = toTokens(c.domains);
+    const san = toTokens(c.san);
+    const allSans = san.length ? san : (domains.length ? domains : (c.domain ? [String(c.domain)] : []));
+    let daysLeft = c.days_left;
+    if ((daysLeft === undefined || daysLeft === null || daysLeft === '') && c.expires_epoch) {
+      const ep = Number(c.expires_epoch);
+      if (Number.isFinite(ep) && ep > 0) {
+        daysLeft = Math.floor((ep - Date.now() / 1000) / 86400);
+      }
+    }
+    const isStaging = toBool(c.is_staging) || toBool(c.staging) || String(c.env || '').toLowerCase() === 'staging';
+    return {
+      id: String(c.id || c.cert_id || ''),
+      name: String(c.name || allSans[0] || c.domain || c.id || c.cert_id || ''),
+      domain: String(c.domain || allSans[0] || ''),
+      san: allSans,
+      days_left: (daysLeft !== undefined && daysLeft !== null && daysLeft !== '') ? Number(daysLeft) : null,
+      is_staging: isStaging,
+      match_type: String(c.match_type || ''),
+      status: String(c.status || '')
+    };
+  }
+
+  function normalizeSite(raw) {
+    const s = raw || {};
+    const locs = MG.list(s.locations).map(l => ({
+      id: String(l.id || ''),
+      enabled: l.enabled === undefined ? 1 : (toBool(l.enabled) ? 1 : 0),
+      match_type: l.match_type || 'prefix',
+      path: String(l.path || ''),
+      target_scheme: l.target_scheme || '',
+      target_addr: String(l.target_addr || ''),
+      target_port: l.target_port !== undefined && l.target_port !== '' ? String(l.target_port) : '',
+      target_path: String(l.target_path || ''),
+      websocket: l.websocket === undefined ? 1 : (toBool(l.websocket) ? 1 : 0)
+    }));
+    const hstsRaw = String(s.hsts !== undefined ? s.hsts : '0');
+    const hsts = (hstsRaw === '1' || hstsRaw === '2') ? Number(hstsRaw) : 0;
+    const redirRaw = String(s.http_redirect !== undefined ? s.http_redirect : 'inherit');
+    const httpRedirect = (redirRaw === '0' || redirRaw === '1' || redirRaw === 'inherit') ? redirRaw : 'inherit';
+    const lanDnsRaw = String(s.lan_dns !== undefined ? s.lan_dns : 'inherit');
+    const lanDns = (lanDnsRaw === '0' || lanDnsRaw === '1' || lanDnsRaw === 'inherit') ? lanDnsRaw : 'inherit';
+
+    return {
+      id: String(s.id || ''),
+      enabled: toBool(s.enabled) ? 1 : 0,
+      name: String(s.name || ''),
+      domain: String(s.domain || ''),
+      aliases: toTokens(s.aliases),
+      domain_source: s.domain_source === 'ddns' ? 'ddns' : 'custom',
+      ddns_ref: String(s.ddns_ref || ''),
+      listen_port: toInt(s.listen_port, 443),
+      target_scheme: ['http', 'https', 'grpc', 'grpcs'].includes(s.target_scheme) ? s.target_scheme : 'http',
+      target_addr: String(s.target_addr || ''),
+      target_port: toInt(s.target_port, 80),
+      target_ssl_verify: toBool(s.target_ssl_verify) ? 1 : 0,
+      target_sni: String(s.target_sni || ''),
+      ssl: s.ssl === undefined ? 1 : (toBool(s.ssl) ? 1 : 0),
+      cert_mode: s.cert_mode === 'manual' ? 'manual' : 'auto',
+      cert_id: String(s.cert_id || ''),
+      matched_cert: s.matched_cert ? normalizeCert(s.matched_cert) : null,
+      http_redirect: httpRedirect,
+      http2: s.http2 === undefined ? 1 : (toBool(s.http2) ? 1 : 0),
+      hsts: hsts,
+      access_mode: ['inherit', 'public', 'lan_only', 'geo'].includes(s.access_mode) ? s.access_mode : 'inherit',
+      access_regions: toTokens(s.access_regions),
+      allow_ip: toTokens(s.allow_ip),
+      deny_ip: toTokens(s.deny_ip),
+      auth_enabled: toBool(s.auth_enabled) ? 1 : 0,
+      auth_realm: String(s.auth_realm || 'Restricted'),
+      auth_users: MG.list(s.auth_users).map(u => String(u || '')).filter(Boolean),
+      lan_dns: lanDns,
+      noindex: toBool(s.noindex) ? 1 : 0,
+      preset: String(s.preset || ''),
+      websocket: s.websocket === undefined ? 1 : (toBool(s.websocket) ? 1 : 0),
+      max_body_size: String(s.max_body_size || ''),
+      connect_timeout: String(s.connect_timeout || ''),
+      read_timeout: String(s.read_timeout || ''),
+      send_timeout: String(s.send_timeout || ''),
+      buffering: toBool(s.buffering) ? 1 : 0,
+      request_buffering: (s.request_buffering === 0 || s.request_buffering === '0') ? '0' : ((s.request_buffering === 1 || s.request_buffering === '1') ? '1' : ''),
+      custom_req_header: toLines(s.custom_req_header),
+      custom_resp_header: toLines(s.custom_resp_header),
+      extra_conf_enabled: toBool(s.extra_conf_enabled) ? 1 : 0,
+      locations: locs
+    };
+  }
+
+  function findCertById(cid) {
+    if (!cid) return null;
+    return state.certs.find(c => c.id === cid) || null;
+  }
+
+  function findDdnsForSite(site) {
+    if (!state.ddnsDomains.length) return null;
+    if (site.ddns_ref) {
+      const byId = state.ddnsDomains.find(d => d.id === site.ddns_ref || d.domain === site.ddns_ref);
+      if (byId) return byId;
+    }
+    const dom = String(site.domain || '').toLowerCase();
+    if (!dom) return null;
+    const exact = state.ddnsDomains.find(d => String(d.domain || '').toLowerCase() === dom);
+    if (exact) return exact;
+    return state.ddnsDomains.find(d => {
+      const dd = String(d.domain || '').toLowerCase();
+      return dd.startsWith('*.') && sanMatchRank(dom, [dd]) > 0;
+    }) || null;
+  }
+
+  function getEffectiveRedirect(site) {
+    if (!toBool(site.ssl)) return false;
+    if (site.http_redirect === '1') return true;
+    if (site.http_redirect === '0') return false;
+    return toBool(state.global.http_redirect);
+  }
+
+  function getEffectiveLanDns(site) {
+    if (!toBool(state.global.lan_dns)) return false;
+    return site.lan_dns !== '0';
+  }
+
+  function computeSiteDiagnostics() {
+    const issuesBySite = Object.create(null);
+    const alertItems = [];
+    const seenAlertKeys = new Set();
+
+    function pushIssue(siteId, level, text, domain) {
+      const key = level + '|' + (siteId || '') + '|' + text;
+      if (seenAlertKeys.has(key)) return;
+      seenAlertKeys.add(key);
+      alertItems.push({ siteId: siteId || '', domain: domain || '', level, message: text });
+      if (siteId) {
+        if (!issuesBySite[siteId]) issuesBySite[siteId] = [];
+        issuesBySite[siteId].push({ level, message: text });
+      }
+    }
+
+    // 1. Server warnings
+    state.warnings.forEach(w => {
+      const msg = typeof w === 'string' ? w : String((w && (w.message || w.text)) || '');
+      if (!msg) return;
+      let siteId = (typeof w === 'object' && w) ? String(w.site || w.site_id || w.id || '') : '';
+      let domain = (typeof w === 'object' && w) ? String(w.domain || '') : '';
+      const level = (typeof w === 'object' && w && (w.level === 'error' || w.severity === 'error')) ? 'error' : 'warn';
+      if (!siteId) {
+        const hit = state.sites.find(s =>
+          (s.domain && msg.includes(s.domain)) || (s.id && msg.includes(s.id))
+        );
+        if (hit) {
+          siteId = hit.id;
+          domain = hit.domain;
+        }
+      }
+      pushIssue(siteId, level, msg, domain);
+    });
+
+    // 2. Client-side live inspection for enabled sites (cert & port conflicts)
+    const portModes = Object.create(null);
+    const domainPorts = Object.create(null);
+
+    state.sites.forEach(site => {
+      if (!site.enabled) return;
+      const mode = site.ssl ? (getEffectiveRedirect(site) ? 'mux' : 'https') : 'http';
+      const portKey = String(site.listen_port);
+      if (portModes[portKey] && portModes[portKey].mode !== mode) {
+        const modeLabel = m => (m === 'http' ? 'HTTP' : (m === 'https' ? 'HTTPS' : 'HTTPS+308跳转'));
+        pushIssue(
+          site.id,
+          'error',
+          `${site.domain}：端口 ${site.listen_port} 协议冲突（已用于 ${modeLabel(portModes[portKey].mode)}，当前为 ${modeLabel(mode)}）`,
+          site.domain
+        );
+      } else if (!portModes[portKey]) {
+        portModes[portKey] = { mode, siteId: site.id };
+      }
+
+      const allDoms = [site.domain].concat(site.aliases);
+      allDoms.forEach(d => {
+        const dpKey = String(d || '').toLowerCase() + ':' + portKey;
+        if (domainPorts[dpKey] && domainPorts[dpKey] !== site.id) {
+          pushIssue(site.id, 'error', `${d}:${portKey} 与其他已启用规则重复冲突`, d);
+        } else {
+          domainPorts[dpKey] = site.id;
+        }
+      });
+
+      if (site.ssl) {
+        const mc = site.matched_cert;
+        if (!mc) {
+          pushIssue(site.id, 'error', `${site.domain} 已启用 HTTPS 但缺少可用证书`, site.domain);
+        } else if (mc.match_type === 'manual_mismatch') {
+          pushIssue(site.id, 'warn', `${site.domain} 手动绑定的证书 SAN 未覆盖当前域名`, site.domain);
+        } else if (mc.days_left !== null && mc.days_left <= 0) {
+          pushIssue(site.id, 'error', `${site.domain} 关联的证书已过期`, site.domain);
+        } else if (mc.is_staging) {
+          pushIssue(site.id, 'warn', `${site.domain} 正在使用 Staging 测试证书（浏览器不受信任）`, site.domain);
+        }
+      }
+    });
+
+    return { issuesBySite, alertItems };
+  }
+
+  /* ============== Data Loading ============== */
+
+  async function loadProxyList(silent) {
+    state.loading = true;
+    const res = await MG.get('proxy_list', null, {
+      arrayFields: ['warnings', 'ports', 'lan_hosts', 'ddns_domains', 'certs', 'sites']
+    });
+    state.loading = false;
+
+    if (!res || res.success === false) {
+      if (!silent) MG.toast('err', (res && res.message) || '加载反向代理配置失败');
+      renderAll();
+      return;
+    }
+
+    state.nginxRunning = toBool(res.nginx_running);
+    state.warnings = MG.list(res.warnings);
+    state.ports = MG.list(res.ports).map(p => String(p)).filter(Boolean);
+
+    const g = res.global || {};
+    state.global = {
+      ipv6_listen: toBool(g.ipv6_listen) ? 1 : 0,
+      http_redirect: toBool(g.http_redirect) ? 1 : 0,
+      lan_dns: toBool(g.lan_dns) ? 1 : 0,
+      lan_ip: String(g.lan_ip || ''),
+      lan_ip6: String(g.lan_ip6 || ''),
+      access_enabled: toBool(g.access_enabled) ? 1 : 0,
+      access_regions: toTokens(g.access_regions),
+      access_whitelist: toTokens(g.access_whitelist),
+      default_max_body_size: String(g.default_max_body_size || '100m'),
+      default_read_timeout: String(g.default_read_timeout || '300s')
+    };
+
+    state.lanHosts = MG.list(res.lan_hosts);
+    state.ddnsDomains = MG.list(res.ddns_domains).map(d => ({
+      id: String(d.id || d.name || d.domain || ''),
+      domain: String(d.domain || ''),
+      status: String(d.status || 'unknown')
+    })).filter(d => d.domain);
+
+    state.certs = MG.list(res.certs).map(normalizeCert).filter(Boolean);
+    state.sites = MG.list(res.sites).map(normalizeSite);
+
+    // Prune stale selections
+    const validIds = new Set(state.sites.map(s => s.id));
+    Array.from(state.selectedIds).forEach(id => {
+      if (!validIds.has(id)) state.selectedIds.delete(id);
+    });
+
+    renderAll();
+  }
+
+  /* ============== Rendering: Header, Alerts, Toolbar ============== */
+
+  function renderHeader(diag) {
+    const badge = document.getElementById('mg-proxy-status-badge');
+    const summary = document.getElementById('mg-proxy-summary');
+
+    if (state.nginxRunning) {
+      badge.className = 'mg-badge is-ok';
+      badge.innerHTML = '<span class="mg-dot is-ok is-pulse"></span>Nginx 运行中';
+    } else {
+      badge.className = 'mg-badge is-err';
+      badge.innerHTML = '<span class="mg-dot is-err"></span>Nginx 已停止';
+    }
+
+    const enabledCount = state.sites.filter(s => s.enabled).length;
+    const totalCount = state.sites.length;
+    const portSet = new Set(state.ports);
+    if (!portSet.size) {
+      state.sites.filter(s => s.enabled).forEach(s => portSet.add(String(s.listen_port)));
+    }
+    const portsArr = Array.from(portSet).sort((a, b) => Number(a) - Number(b));
+
+    let portsHtml = '';
+    if (portsArr.length) {
+      const shown = portsArr.slice(0, 6).map(p => `<span class="mg-proxy-port-tag">:${MG.esc(p)}</span>`).join('');
+      const more = portsArr.length > 6 ? `<span class="mg-proxy-port-tag">+${portsArr.length - 6}</span>` : '';
+      portsHtml = `<span class="mg-proxy-ports">${shown}${more}</span>`;
+    }
+
+    const globalHints = [];
+    if (state.global.ipv6_listen) globalHints.push('IPv6 监听');
+    if (state.global.http_redirect) globalHints.push('默认 308 跳转');
+    if (state.global.lan_dns) globalHints.push('LAN 直连');
+    if (state.global.access_enabled) globalHints.push(`全局地区(${state.global.access_regions.length})`);
+
+    summary.innerHTML =
+      `<span class="mg-proxy-meta-item">生效规则 <strong>${enabledCount}</strong> / ${totalCount}</span>` +
+      `<span class="mg-proxy-meta-item">监听端口 <strong>${portsArr.length}</strong> 个 ${portsHtml}</span>` +
+      (globalHints.length ? `<span class="mg-proxy-meta-item">${MG.esc(globalHints.join(' · '))}</span>` : '');
+
+    // Alerts
+    const alertsHost = document.getElementById('mg-proxy-alerts');
+    const items = diag.alertItems;
+    if (!items.length) {
+      alertsHost.hidden = true;
+      alertsHost.innerHTML = '';
+      return;
+    }
+
+    const errCount = items.filter(i => i.level === 'error').length;
+    alertsHost.hidden = false;
+    alertsHost.innerHTML =
+      `<div class="mg-proxy-alert-box${errCount > 0 ? ' has-err' : ''}">` +
+        `<button type="button" class="mg-proxy-alert-head" id="mg-alert-toggle" aria-expanded="${state.alertsOpen ? 'true' : 'false'}">` +
+          `<span>${errCount > 0 ? '⚠ 发现 ' + errCount + ' 项异常' + (items.length > errCount ? '、' + (items.length - errCount) + ' 项提醒' : '') : '⚠ 发现 ' + items.length + ' 项配置提醒'}（点击条目定位规则）</span>` +
+          `<span class="mg-muted mg-xs">${state.alertsOpen ? '收起 ▴' : '展开详情 ▾'}</span>` +
+        `</button>` +
+        `<div class="mg-proxy-alert-list" id="mg-alert-list"${state.alertsOpen ? '' : ' hidden'}>` +
+          items.map((it, idx) =>
+            `<div class="mg-proxy-alert-item${it.siteId ? ' is-clickable' : ''}" data-alert-idx="${idx}" data-site-id="${MG.esc(it.siteId)}">` +
+              `<div class="mg-row" style="gap:8px;flex:1;min-width:0">` +
+                `<span class="mg-badge ${it.level === 'error' ? 'is-err' : 'is-warn'}">${it.level === 'error' ? '异常' : '提醒'}</span>` +
+                `<span style="word-break:break-word">${MG.esc(it.message)}</span>` +
+              `</div>` +
+              (it.siteId ? `<span class="mg-link mg-xs" style="flex-shrink:0">定位规则 →</span>` : '') +
+            `</div>`
+          ).join('') +
+        `</div>` +
+      `</div>`;
+
+    const toggleBtn = document.getElementById('mg-alert-toggle');
+    if (toggleBtn) {
+      toggleBtn.addEventListener('click', () => {
+        state.alertsOpen = !state.alertsOpen;
+        const listEl = document.getElementById('mg-alert-list');
+        if (listEl) listEl.hidden = !state.alertsOpen;
+        toggleBtn.setAttribute('aria-expanded', state.alertsOpen ? 'true' : 'false');
+        const label = toggleBtn.querySelector('.mg-muted');
+        if (label) label.textContent = state.alertsOpen ? '收起 ▴' : '展开详情 ▾';
+      });
+    }
+
+    alertsHost.querySelectorAll('.mg-proxy-alert-item[data-site-id]').forEach(el => {
+      const sid = el.getAttribute('data-site-id');
+      if (!sid) return;
+      el.addEventListener('click', () => locateSiteRow(sid));
+    });
+  }
+
+  function locateSiteRow(siteId) {
+    if (!siteId) return;
+    const site = state.sites.find(s => s.id === siteId);
+    let needRerender = false;
+    if (state.filter !== 'all' || state.search) {
+      state.filter = 'all';
+      state.search = '';
+      const searchEl = document.getElementById('mg-proxy-search');
+      if (searchEl) searchEl.value = '';
+      needRerender = true;
+    }
+    if (site && state.viewMode === 'grouped') {
+      const base = getBaseDomain(site.domain);
+      if (state.collapsedGroups.has(base)) {
+        state.collapsedGroups.delete(base);
+        needRerender = true;
+      }
+    }
+    if (needRerender) renderAll();
+
+    const row = document.querySelector(`tr[data-site-id="${escapeAttrSel(siteId)}"]`);
+    if (row) {
+      if (typeof row.scrollIntoView === 'function') {
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      row.classList.remove('mg-proxy-flash');
+      void row.offsetWidth;
+      row.classList.add('mg-proxy-flash');
+      setTimeout(() => row.classList.remove('mg-proxy-flash'), 2400);
+    }
+  }
+
+  function getFilteredSites(diag) {
+    const q = state.search.trim().toLowerCase();
+    return state.sites.filter(site => {
+      const hasIssue = !!(diag.issuesBySite[site.id] && diag.issuesBySite[site.id].length);
+      if (state.filter === 'enabled' && !site.enabled) return false;
+      if (state.filter === 'disabled' && site.enabled) return false;
+      if (state.filter === 'error' && !hasIssue) return false;
+      if (q) {
+        const hay = [
+          site.name,
+          site.domain,
+          site.aliases.join(' '),
+          String(site.listen_port),
+          site.target_scheme,
+          site.target_addr,
+          String(site.target_port)
+        ].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderToolbar(diag) {
+    const total = state.sites.length;
+    const enabled = state.sites.filter(s => s.enabled).length;
+    const disabled = total - enabled;
+    const errSites = state.sites.filter(s => !!(diag.issuesBySite[s.id] && diag.issuesBySite[s.id].length)).length;
+
+    const counts = { all: total, enabled, disabled, error: errSites };
+    document.querySelectorAll('#mg-proxy-pills .mg-pill').forEach(btn => {
+      const key = btn.getAttribute('data-filter');
+      btn.classList.toggle('is-active', state.filter === key);
+      btn.classList.toggle('has-err', key === 'error' && errSites > 0);
+      const cntEl = btn.querySelector('.mg-pill-count');
+      if (cntEl) cntEl.textContent = String(counts[key] || 0);
+    });
+
+    document.querySelectorAll('#mg-proxy-view-switch .mg-seg-btn').forEach(btn => {
+      btn.classList.toggle('is-active', btn.getAttribute('data-view') === state.viewMode);
+    });
+
+    const bulkBar = document.getElementById('mg-proxy-bulk-bar');
+    const bulkCount = document.getElementById('mg-bulk-count');
+    const selSize = state.selectedIds.size;
+    bulkBar.hidden = selSize === 0;
+    bulkCount.textContent = `已选 ${selSize} 条规则`;
+  }
+
+  /* ============== Rendering: 6-Column Rule Table ============== */
+
+  function renderCertCell(site) {
+    if (!site.ssl) {
+      return '<span class="mg-muted mg-small">— HTTP</span>';
+    }
+    const mc = site.matched_cert;
+    if (!mc) {
+      const acmeHref = pageUrl('acme', { domain: site.domain });
+      return (
+        `<span class="mg-badge is-err">✕ 缺证书</span>` +
+        `<a class="mg-link mg-xs" href="${MG.esc(acmeHref)}">去签发 →</a>`
+      );
+    }
+    if (mc.match_type === 'manual_mismatch') {
+      return (
+        `<span class="mg-badge is-err" title="手动指定的证书 SAN 未覆盖 ${MG.esc(site.domain)}">⚠ 证书不匹配</span>` +
+        `<span class="mg-muted mg-xs mg-mono">${MG.esc(mc.name || mc.id)}</span>`
+      );
+    }
+    if (mc.is_staging) {
+      const daysTxt = mc.days_left !== null ? `·剩${mc.days_left}天` : '';
+      return (
+        `<span class="mg-badge is-warn" title="Let's Encrypt Staging 测试证书，浏览器不受信任">⚠ 测试证书</span>` +
+        `<span class="mg-muted mg-xs">${MG.esc(mc.name || mc.domain || mc.id)}${MG.esc(daysTxt)}</span>`
+      );
+    }
+
+    const modeTxt = site.cert_mode === 'manual' ? '手动' : '自动';
+    const days = mc.days_left;
+    let badgeCls = 'is-ok';
+    let daysStr = '';
+    if (days !== null) {
+      if (days <= 0) {
+        badgeCls = 'is-err';
+        daysStr = '·已过期';
+      } else if (days <= 14) {
+        badgeCls = 'is-warn';
+        daysStr = `·剩${days}天`;
+      } else {
+        daysStr = `·剩${days}天`;
+      }
+    }
+    const label = mc.domain || mc.name || mc.id || '已匹配';
+    return (
+      `<span class="mg-badge ${badgeCls}" title="证书：${MG.esc(label)}">🔒 ${MG.esc(label)}</span>` +
+      `<span class="mg-muted mg-xs">${modeTxt}${MG.esc(daysStr)}</span>`
+    );
+  }
+
+  function renderAclCell(site) {
+    const badges = [];
+    if (site.access_mode === 'public') {
+      badges.push('<span class="mg-tag-micro is-ok">🌐 公开</span>');
+    } else if (site.access_mode === 'lan_only') {
+      badges.push('<span class="mg-tag-micro is-info">🏠 仅局域网</span>');
+    } else if (site.access_mode === 'geo') {
+      const cnt = site.access_regions.length;
+      badges.push(`<span class="mg-tag-micro is-primary" title="自定义省级地区白名单">📍 自定义地区${cnt ? '(' + cnt + ')' : ''}</span>`);
+    } else {
+      const tip = state.global.access_enabled
+        ? `继承全局地区策略（${state.global.access_regions.length} 个地区）`
+        : '继承全局策略（当前全局公开）';
+      badges.push(`<span class="mg-tag-micro" title="${MG.esc(tip)}">📍 跟随全局</span>`);
+    }
+
+    if (site.auth_enabled) {
+      const ucnt = site.auth_users.length;
+      badges.push(`<span class="mg-tag-micro is-accent" title="已配置 ${ucnt} 个账号">🔐 密码保护</span>`);
+    }
+    if (site.allow_ip.length) {
+      badges.push(`<span class="mg-tag-micro is-info" title="${MG.esc(site.allow_ip.join(', '))}">🛡 IP白名单</span>`);
+    }
+    if (site.deny_ip.length) {
+      badges.push(`<span class="mg-tag-micro is-err" title="${MG.esc(site.deny_ip.join(', '))}">⛔ 黑名单</span>`);
+    }
+    if (site.noindex) {
+      badges.push('<span class="mg-tag-micro">noindex</span>');
+    }
+    return badges.join('');
+  }
+
+  function renderProbeCell(site) {
+    const p = state.probeCache[site.id];
+    if (!p) {
+      return '<span class="mg-proxy-probe-line">未探测</span>';
+    }
+    if (p.loading) {
+      return '<span class="mg-proxy-probe-line"><span class="mg-spin" style="width:11px;height:11px"></span> 探测中...</span>';
+    }
+    if (p.ok) {
+      const codeStr = p.code ? `HTTP ${p.code}` : 'TCP';
+      return `<span class="mg-proxy-probe-line mg-ok" title="${MG.esc(p.message || '')}"><span class="mg-dot is-ok"></span>${MG.esc(String(p.latency_ms))}ms · ${MG.esc(codeStr)}</span>`;
+    }
+    return `<span class="mg-proxy-probe-line mg-err" title="${MG.esc(p.message || '连接失败')}"><span class="mg-dot is-err"></span>不可达</span>`;
+  }
+
+  function renderSiteRow(site, diag) {
+    const checked = state.selectedIds.has(site.id);
+    const issues = diag.issuesBySite[site.id] || [];
+    const hasErr = issues.some(i => i.level === 'error');
+    const url = buildAccessUrl(site);
+    const target = buildTargetUrl(site);
+    const ddns = findDdnsForSite(site);
+
+    const microTags = [];
+    if (site.ssl) {
+      microTags.push('<span class="mg-tag-micro is-ok">HTTPS</span>');
+      if (getEffectiveRedirect(site)) microTags.push('<span class="mg-tag-micro is-info" title="同端口 HTTP 自动 308 跳转 HTTPS">308</span>');
+    } else {
+      microTags.push('<span class="mg-tag-micro">HTTP</span>');
+    }
+    if (site.target_scheme === 'grpc' || site.target_scheme === 'grpcs') {
+      microTags.push(`<span class="mg-tag-micro is-accent">${site.target_scheme.toUpperCase()}</span>`);
+    } else if (site.websocket) {
+      microTags.push('<span class="mg-tag-micro is-primary">WS</span>');
+    }
+    if (getEffectiveLanDns(site)) {
+      microTags.push('<span class="mg-tag-micro is-ok" title="已启用局域网 DNS 直连解析">LAN直连</span>');
+    }
+    if (site.locations.length) {
+      microTags.push(`<span class="mg-tag-micro is-info" title="${site.locations.length} 条子路径路由">+${site.locations.length}路径</span>`);
+    }
+    if (site.aliases.length) {
+      microTags.push(`<span class="mg-tag-micro" title="别名：${MG.esc(site.aliases.join(', '))}">+${site.aliases.length}别名</span>`);
+    }
+
+    let ddnsDot = '';
+    if (ddns) {
+      const st = String(ddns.status || '').toLowerCase();
+      const cls = st === 'ok' || st === 'synced' ? 'is-ok' : (st === 'error' || st === 'failed' ? 'is-err' : 'is-warn');
+      ddnsDot = `<span class="mg-dot ${cls}" title="关联 DDNS (${MG.esc(ddns.domain)})：${MG.esc(ddns.status || '未知')}"></span>`;
+    }
+
+    const rowCls = [
+      !site.enabled ? 'is-disabled' : '',
+      hasErr ? 'is-highlight' : ''
+    ].filter(Boolean).join(' ');
+
+    return (
+      `<tr data-site-id="${MG.esc(site.id)}"${rowCls ? ' class="' + rowCls + '"' : ''}>` +
+        `<td class="mg-col-primary" data-label="规则">` +
+          `<div class="mg-proxy-name-cell">` +
+            `<input type="checkbox" class="mg-row-check" data-id="${MG.esc(site.id)}" aria-label="选择 ${MG.esc(site.domain)}"${checked ? ' checked' : ''} />` +
+            `<label class="mg-switch mg-switch-sm" title="${site.enabled ? '点击停用' : '点击启用'}">` +
+              `<input type="checkbox" class="mg-row-toggle" data-id="${MG.esc(site.id)}"${site.enabled ? ' checked' : ''} />` +
+              `<span class="mg-switch-track"></span>` +
+            `</label>` +
+            `<div class="mg-proxy-name-text">` +
+              `<span class="mg-proxy-rule-name" title="${MG.esc(site.name || site.domain)}">${MG.esc(site.name || site.domain.split('.')[0] || '未命名规则')}</span>` +
+              (issues.length ? `<span class="mg-xs ${hasErr ? 'mg-err' : 'mg-warn'}" title="${MG.esc(issues.map(i => i.message).join('；'))}">⚠ ${issues.length} 项提醒</span>` : '') +
+            `</div>` +
+          `</div>` +
+        `</td>` +
+        `<td data-label="访问地址">` +
+          `<div class="mg-proxy-addr-cell">` +
+            `<div class="mg-proxy-url-row">` +
+              ddnsDot +
+              `<a class="mg-proxy-url-link" href="${MG.esc(url)}" target="_blank" rel="noopener noreferrer">${MG.esc(url)}</a>` +
+              `<button type="button" class="mg-proxy-copy-btn" data-copy-url="${MG.esc(url)}" title="复制访问地址" aria-label="复制访问地址">⧉</button>` +
+            `</div>` +
+            `<div class="mg-proxy-tags">${microTags.join('')}</div>` +
+          `</div>` +
+        `</td>` +
+        `<td data-label="上游目标">` +
+          `<div class="mg-proxy-target-cell">` +
+            `<span class="mg-code-inline">${MG.esc(target)}</span>` +
+            `<div data-probe-slot="${MG.esc(site.id)}">${renderProbeCell(site)}</div>` +
+          `</div>` +
+        `</td>` +
+        `<td data-label="证书状态">` +
+          `<div class="mg-proxy-cert-cell">${renderCertCell(site)}</div>` +
+        `</td>` +
+        `<td data-label="访问控制">` +
+          `<div class="mg-proxy-acl-cell">${renderAclCell(site)}</div>` +
+        `</td>` +
+        `<td class="mg-col-actions" data-label="操作">` +
+          `<div class="mg-btn-group">` +
+            `<button type="button" class="mg-btn mg-btn-xs mg-btn-secondary" data-act="probe" data-id="${MG.esc(site.id)}">测连通</button>` +
+            `<button type="button" class="mg-btn mg-btn-xs mg-btn-secondary" data-act="edit" data-id="${MG.esc(site.id)}">编辑</button>` +
+            `<button type="button" class="mg-btn mg-btn-xs mg-btn-ghost mg-btn-icon" data-act="more" data-id="${MG.esc(site.id)}" aria-label="更多操作" aria-haspopup="menu">⋯</button>` +
+          `</div>` +
+        `</td>` +
+      `</tr>`
+    );
+  }
+
+  function renderTableMarkup(sites, diag, groupKey) {
+    const allChecked = sites.length > 0 && sites.every(s => state.selectedIds.has(s.id));
+    return (
+      `<div class="mg-table-wrap">` +
+        `<table class="mg-table">` +
+          `<thead>` +
+            `<tr>` +
+              `<th>` +
+                `<label class="mg-row" style="gap:8px;margin:0;cursor:pointer">` +
+                  `<input type="checkbox" class="mg-check-all" data-group="${MG.esc(groupKey || '')}"${allChecked ? ' checked' : ''} />` +
+                  `<span>状态 / 名称</span>` +
+                `</label>` +
+              `</th>` +
+              `<th>访问地址</th>` +
+              `<th>上游目标</th>` +
+              `<th>证书状态</th>` +
+              `<th>访问控制</th>` +
+              `<th class="mg-col-actions">操作</th>` +
+            `</tr>` +
+          `</thead>` +
+          `<tbody>` +
+            sites.map(s => renderSiteRow(s, diag)).join('') +
+          `</tbody>` +
+        `</table>` +
+      `</div>`
+    );
+  }
+
+  function renderContent(diag) {
+    const container = document.getElementById('mg-proxy-content');
+    closeDropdown();
+
+    if (state.sites.length === 0) {
+      container.innerHTML =
+        `<div class="mg-panel">` +
+          `<div class="mg-empty">` +
+            `<div class="mg-empty-icon">⇄</div>` +
+            `<div class="mg-empty-title">还没有配置反向代理规则</div>` +
+            `<div class="mg-empty-desc">将局域网内的 NAS、Home Assistant、Docker 服务或 Web 面板通过独立域名安全发布。支持自定义任意域名或关联动态 DNS，并自动匹配 HTTPS 证书。</div>` +
+            `<div class="mg-empty-actions">` +
+              `<button type="button" class="mg-btn mg-btn-primary" id="mg-empty-add">+ 直接添加代理规则</button>` +
+              `<a class="mg-btn mg-btn-secondary" href="${MG.esc(pageUrl('ddns'))}">前往配置服务商与动态 DNS</a>` +
+            `</div>` +
+          `</div>` +
+        `</div>`;
+      const emptyAdd = document.getElementById('mg-empty-add');
+      if (emptyAdd) emptyAdd.addEventListener('click', () => openSiteModal(null));
+      return;
+    }
+
+    const filtered = getFilteredSites(diag);
+    if (!filtered.length) {
+      container.innerHTML =
+        `<div class="mg-panel">` +
+          `<div class="mg-empty">` +
+            `<div class="mg-empty-icon">🔍</div>` +
+            `<div class="mg-empty-title">没有匹配当前筛选条件的规则</div>` +
+            `<div class="mg-empty-desc">尝试清空关键字或切换到「全部」查看全部 ${state.sites.length} 条规则。</div>` +
+            `<div class="mg-empty-actions">` +
+              `<button type="button" class="mg-btn mg-btn-secondary" id="mg-filter-reset">重置筛选</button>` +
+            `</div>` +
+          `</div>` +
+        `</div>`;
+      const resetBtn = document.getElementById('mg-filter-reset');
+      if (resetBtn) {
+        resetBtn.addEventListener('click', () => {
+          state.filter = 'all';
+          state.search = '';
+          const searchEl = document.getElementById('mg-proxy-search');
+          if (searchEl) searchEl.value = '';
+          renderAll();
+        });
+      }
+      return;
+    }
+
+    if (state.viewMode === 'flat') {
+      container.innerHTML = `<div class="mg-panel">${renderTableMarkup(filtered, diag, 'all')}</div>`;
+    } else {
+      const groups = new Map();
+      filtered.forEach(s => {
+        const base = getBaseDomain(s.domain);
+        if (!groups.has(base)) groups.set(base, []);
+        groups.get(base).push(s);
+      });
+
+      const cards = [];
+      groups.forEach((items, base) => {
+        const collapsed = state.collapsedGroups.has(base);
+        const enCount = items.filter(s => s.enabled).length;
+        const issueCount = items.filter(s => !!(diag.issuesBySite[s.id] && diag.issuesBySite[s.id].length)).length;
+        cards.push(
+          `<div class="mg-group-card${collapsed ? ' is-collapsed' : ''}" data-group-card="${MG.esc(base)}">` +
+            `<div class="mg-group-head">` +
+              `<div class="mg-group-title">` +
+                `<button type="button" class="mg-proxy-group-toggle" data-group-toggle="${MG.esc(base)}" aria-expanded="${collapsed ? 'false' : 'true'}">` +
+                  `<span class="mg-proxy-chevron">▾</span>` +
+                  `<span class="mg-mono">${MG.esc(base)}</span>` +
+                `</button>` +
+                `<span class="mg-badge is-muted">${enCount}/${items.length} 启用</span>` +
+                (issueCount ? `<span class="mg-badge is-warn">${issueCount} 项提醒</span>` : '') +
+              `</div>` +
+              `<div class="mg-group-meta">` +
+                `<button type="button" class="mg-btn mg-btn-xs mg-btn-ghost" data-group-add="${MG.esc(base)}">+ 在此主域下添加</button>` +
+              `</div>` +
+            `</div>` +
+            `<div class="mg-group-body"${collapsed ? ' hidden' : ''}>` +
+              renderTableMarkup(items, diag, base) +
+            `</div>` +
+          `</div>`
+        );
+      });
+      container.innerHTML = `<div class="mg-stack">${cards.join('')}</div>`;
+    }
+
+    bindTableEvents(container, filtered);
+  }
+
+  function renderAll() {
+    const diag = computeSiteDiagnostics();
+    renderHeader(diag);
+    renderToolbar(diag);
+    renderContent(diag);
+  }
+
+  /* ============== Table Interactions & Floating Dropdown ============== */
+
+  function closeDropdown() {
+    if (state.activeDropdown && state.activeDropdown.parentNode) {
+      state.activeDropdown.parentNode.removeChild(state.activeDropdown);
+    }
+    state.activeDropdown = null;
+  }
+
+  function openMoreDropdown(site, anchorBtn) {
+    closeDropdown();
+    const menu = document.createElement('div');
+    menu.className = 'mg-proxy-float-menu';
+    menu.setAttribute('role', 'menu');
+    menu.innerHTML =
+      `<button type="button" class="mg-dropdown-item" data-menu-act="clone">📋 克隆规则</button>` +
+      `<button type="button" class="mg-dropdown-item" data-menu-act="preview">📄 查看单站配置</button>` +
+      `<button type="button" class="mg-dropdown-item" data-menu-act="log">📜 查看该域日志</button>` +
+      `<button type="button" class="mg-dropdown-item is-danger" data-menu-act="delete">🗑 删除规则</button>`;
+
+    document.body.appendChild(menu);
+    state.activeDropdown = menu;
+
+    const rect = anchorBtn.getBoundingClientRect();
+    const mRect = menu.getBoundingClientRect();
+    let top = rect.bottom + 4;
+    if (top + mRect.height > window.innerHeight - 10) {
+      top = Math.max(10, rect.top - mRect.height - 4);
+    }
+    let left = rect.right - mRect.width;
+    if (left < 10) left = 10;
+    if (left + mRect.width > window.innerWidth - 10) {
+      left = Math.max(10, window.innerWidth - mRect.width - 10);
+    }
+    menu.style.top = Math.round(top) + 'px';
+    menu.style.left = Math.round(left) + 'px';
+
+    menu.addEventListener('click', e => {
+      const btn = e.target.closest('[data-menu-act]');
+      if (!btn) return;
+      const act = btn.getAttribute('data-menu-act');
+      closeDropdown();
+      if (act === 'clone') {
+        const cloned = JSON.parse(JSON.stringify(site));
+        cloned._cloneSourceId = site.id;
+        cloned.id = '';
+        cloned.name = (site.name || site.domain.split('.')[0] || '规则') + ' (副本)';
+        cloned.locations = MG.list(cloned.locations).map(l => Object.assign({}, l, { id: '' }));
+        openSiteModal(cloned, true);
+      } else if (act === 'preview') {
+        openPreviewModal(site);
+      } else if (act === 'log') {
+        window.location.href = pageUrl('log', { source: 'nginx', q: site.domain });
+      } else if (act === 'delete') {
+        confirmDeleteSite(site);
+      }
+    });
+  }
+
+  function bindTableEvents(container, filteredSites) {
+    // Group toggles & group quick-add
+    container.querySelectorAll('[data-group-toggle]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const base = btn.getAttribute('data-group-toggle');
+        if (state.collapsedGroups.has(base)) state.collapsedGroups.delete(base);
+        else state.collapsedGroups.add(base);
+        renderAll();
+      });
+    });
+
+    container.querySelectorAll('[data-group-add]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const base = btn.getAttribute('data-group-add');
+        const wcDdns = state.ddnsDomains.find(d => d.domain.toLowerCase() === '*.' + base.toLowerCase());
+        const presetSite = {
+          domain_source: wcDdns ? 'ddns' : 'custom',
+          ddns_ref: wcDdns ? wcDdns.id : '',
+          domain: wcDdns ? '' : ('app.' + base)
+        };
+        openSiteModal(presetSite, true);
+      });
+    });
+
+    // Check-all per table
+    container.querySelectorAll('.mg-check-all').forEach(box => {
+      box.addEventListener('change', () => {
+        const grp = box.getAttribute('data-group');
+        const targets = (grp && grp !== 'all')
+          ? filteredSites.filter(s => getBaseDomain(s.domain) === grp)
+          : filteredSites;
+        targets.forEach(s => {
+          if (box.checked) state.selectedIds.add(s.id);
+          else state.selectedIds.delete(s.id);
+        });
+        renderAll();
+      });
+    });
+
+    // Row checkboxes
+    container.querySelectorAll('.mg-row-check').forEach(box => {
+      box.addEventListener('change', () => {
+        const id = box.getAttribute('data-id');
+        if (box.checked) state.selectedIds.add(id);
+        else state.selectedIds.delete(id);
+        renderToolbar(computeSiteDiagnostics());
+      });
+    });
+
+    // Instant toggles
+    container.querySelectorAll('.mg-row-toggle').forEach(box => {
+      box.addEventListener('change', async () => {
+        const id = box.getAttribute('data-id');
+        const next = box.checked ? 1 : 0;
+        box.disabled = true;
+        const res = await MG.post('proxy_toggle', { id, enabled: next });
+        box.disabled = false;
+        if (!res || res.success === false) {
+          box.checked = !box.checked;
+          MG.toast('err', (res && res.message) || '切换规则状态失败');
+          return;
+        }
+        MG.toast('ok', next ? '规则已启用并重载' : '规则已停用并重载');
+        await loadProxyList(true);
+      });
+    });
+
+    // Copy URL buttons
+    container.querySelectorAll('[data-copy-url]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        MG.copy(btn.getAttribute('data-copy-url'), '访问地址已复制');
+      });
+    });
+
+    // Action buttons: probe, edit, more
+    container.querySelectorAll('[data-act]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const act = btn.getAttribute('data-act');
+        const id = btn.getAttribute('data-id');
+        const site = state.sites.find(s => s.id === id);
+        if (!site) return;
+        if (act === 'probe') {
+          probeSiteRow(site, btn);
+        } else if (act === 'edit') {
+          openSiteModal(site, false);
+        } else if (act === 'more') {
+          openMoreDropdown(site, btn);
+        }
+      });
+    });
+  }
+
+  async function probeSiteRow(site, btn) {
+    state.probeCache[site.id] = { loading: true };
+    const slot = document.querySelector(`[data-probe-slot="${escapeAttrSel(site.id)}"]`);
+    if (slot) slot.innerHTML = renderProbeCell(site);
+    if (btn) btn.disabled = true;
+
+    const res = await MG.post('proxy_probe', {
+      scheme: site.target_scheme,
+      addr: site.target_addr,
+      port: site.target_port,
+      ssl_verify: site.target_ssl_verify
+    });
+
+    if (btn) btn.disabled = false;
+    const ok = !!(res && (res.ok === true || (res.success === true && res.ok !== false)));
+    state.probeCache[site.id] = {
+      loading: false,
+      ok,
+      code: toInt(res && res.code, 0),
+      latency_ms: toInt(res && res.latency_ms, 0),
+      message: (res && res.message) || (ok ? '连通正常' : '连接失败')
+    };
+    const slotAfter = document.querySelector(`[data-probe-slot="${escapeAttrSel(site.id)}"]`);
+    if (slotAfter) slotAfter.innerHTML = renderProbeCell(site);
+    MG.toast(ok ? 'ok' : 'warn', `${site.domain} 上游探测：${state.probeCache[site.id].message}`);
+  }
+
+  async function confirmDeleteSite(site) {
+    const ok = await MG.confirm({
+      title: '删除代理规则',
+      message: `确定要删除代理规则「${site.name || site.domain}」（${buildAccessUrl(site)}）吗？\n删除后将自动移除其 Nginx 配置与关联路径路由并重载服务。`,
+      danger: true,
+      confirmText: '确认删除'
+    });
+    if (!ok) return;
+    const res = await MG.post('proxy_delete', { id: site.id });
+    if (!res || res.success === false) {
+      MG.toast('err', (res && res.message) || '删除规则失败');
+      return;
+    }
+    state.selectedIds.delete(site.id);
+    MG.toast('ok', '代理规则已删除');
+    await loadProxyList(true);
+  }
+
+  /* ============== Batch Operations ============== */
+
+  async function handleBulkAction(action) {
+    const ids = Array.from(state.selectedIds);
+    if (!ids.length) return;
+
+    if (action === 'enable' || action === 'disable') {
+      const res = await MG.post('proxy_batch', { action, ids });
+      if (!res || res.success === false) {
+        MG.toast('err', (res && res.message) || '批量操作失败');
+        return;
+      }
+      MG.toast('ok', action === 'enable' ? `已批量启用 ${ids.length} 条规则` : `已批量停用 ${ids.length} 条规则`);
+      state.selectedIds.clear();
+      await loadProxyList(true);
+      return;
+    }
+
+    if (action === 'delete') {
+      const ok = await MG.confirm({
+        title: '批量删除规则',
+        message: `确定要永久删除选中的 ${ids.length} 条代理规则吗？此操作不可撤销。`,
+        danger: true,
+        confirmText: `删除 ${ids.length} 条规则`
+      });
+      if (!ok) return;
+      const res = await MG.post('proxy_batch', { action: 'delete', ids });
+      if (!res || res.success === false) {
+        MG.toast('err', (res && res.message) || '批量删除失败');
+        return;
+      }
+      MG.toast('ok', `已删除 ${ids.length} 条代理规则`);
+      state.selectedIds.clear();
+      await loadProxyList(true);
+      return;
+    }
+
+    if (action === 'port') {
+      const m = MG.modal({
+        title: '批量修改监听端口',
+        subtitle: `将同时更新选中的 ${ids.length} 条代理规则`,
+        size: 'sm',
+        body:
+          `<div class="mg-stack">` +
+            `<div class="mg-field">` +
+              `<label class="mg-label">新的监听端口 <span class="is-req">*</span></label>` +
+              `<input type="number" id="mg-bulk-port-input" class="mg-input mg-input-full" min="1" max="65535" value="443" />` +
+              `<div class="mg-chips" style="margin-top:4px">` +
+                ['443', '80', '2000', '8443'].map(p => `<button type="button" class="mg-chip" data-port-chip="${p}">${p}</button>`).join('') +
+              `</div>` +
+              `<div class="mg-hint">注意：同一端口只能用于同一种协议（HTTP、HTTPS 或 HTTPS+308）。</div>` +
+            `</div>` +
+          `</div>`,
+        footer: [
+          { label: '取消', close: true },
+          {
+            label: '应用端口',
+            primary: true,
+            onClick: async (inst, btn) => {
+              const port = toInt(inst.q('#mg-bulk-port-input').value, 0);
+              if (port < 1 || port > 65535) {
+                MG.toast('warn', '请输入 1-65535 之间的有效端口');
+                return;
+              }
+              btn.disabled = true;
+              const res = await MG.post('proxy_batch', { action: 'port', ids, listen_port: port });
+              btn.disabled = false;
+              if (!res || res.success === false) {
+                MG.toast('err', (res && res.message) || '批量修改端口失败');
+                return;
+              }
+              inst.close();
+              MG.toast('ok', `已将 ${ids.length} 条规则监听端口更新为 ${port}`);
+              state.selectedIds.clear();
+              await loadProxyList(true);
+            }
+          }
+        ]
+      });
+      m.qa('[data-port-chip]').forEach(chip => {
+        chip.addEventListener('click', () => {
+          m.q('#mg-bulk-port-input').value = chip.getAttribute('data-port-chip');
+        });
+      });
+      return;
+    }
+
+    if (action === 'access') {
+      const m = MG.modal({
+        title: '批量修改访问策略',
+        subtitle: `将同时更新选中的 ${ids.length} 条代理规则`,
+        size: 'sm',
+        body:
+          `<div class="mg-field">` +
+            `<label class="mg-label">站点访问策略</label>` +
+            `<select id="mg-bulk-access-sel" class="mg-select mg-select-full">` +
+              `<option value="inherit">📍 跟随全局策略</option>` +
+              `<option value="public">🌐 公开访问（不限地区）</option>` +
+              `<option value="lan_only">🏠 仅局域网访问</option>` +
+            `</select>` +
+            `<div class="mg-hint">如需针对单站设置自定义省级地区白名单，请在对应规则的「编辑 → 访问控制与安全」中配置。</div>` +
+          `</div>`,
+        footer: [
+          { label: '取消', close: true },
+          {
+            label: '应用策略',
+            primary: true,
+            onClick: async (inst, btn) => {
+              const mode = inst.q('#mg-bulk-access-sel').value;
+              btn.disabled = true;
+              const res = await MG.post('proxy_batch', { action: 'access', ids, access_mode: mode });
+              btn.disabled = false;
+              if (!res || res.success === false) {
+                MG.toast('err', (res && res.message) || '批量修改访问策略失败');
+                return;
+              }
+              inst.close();
+              MG.toast('ok', `已批量更新 ${ids.length} 条规则的访问策略`);
+              state.selectedIds.clear();
+              await loadProxyList(true);
+            }
+          }
+        ]
+      });
+    }
+  }
+
+  /* ============== Global Network & Security Modal ============== */
+
+  function openGlobalModal() {
+    const g = state.global;
+    let regionPicker = null;
+
+    const hostsLines = state.lanHosts.map(item => {
+      if (typeof item === 'string') return item;
+      if (item && typeof item === 'object') {
+        const ip = item.ip || item.addr || '';
+        const dom = item.domain || item.host || '';
+        return (ip && dom) ? `${ip}  ${dom}` : JSON.stringify(item);
+      }
+      return '';
+    }).filter(Boolean);
+
+    const bodyHtml =
+      `<div class="mg-stack">` +
+        `<div class="mg-section-title">监听与默认参数</div>` +
+        `<div class="mg-form-grid">` +
+          `<div class="mg-field">` +
+            `<label class="mg-switch">` +
+              `<input type="checkbox" id="g-ipv6"${g.ipv6_listen ? ' checked' : ''} />` +
+              `<span class="mg-switch-track"></span>` +
+              `<span class="mg-switch-label">启用 IPv6 监听 ([::])</span>` +
+            `</label>` +
+            `<div class="mg-hint">同时在 IPv6 地址上监听所有代理端口。</div>` +
+          `</div>` +
+          `<div class="mg-field">` +
+            `<label class="mg-switch">` +
+              `<input type="checkbox" id="g-redirect"${g.http_redirect ? ' checked' : ''} />` +
+              `<span class="mg-switch-track"></span>` +
+              `<span class="mg-switch-label">默认同端口 HTTP → HTTPS 308 跳转</span>` +
+            `</label>` +
+            `<div class="mg-hint">依赖 nginx-mod-stream，站点可单独覆盖此设置。</div>` +
+          `</div>` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">全局默认上传体积上限</label>` +
+            `<input type="text" id="g-max-body" class="mg-input mg-input-full" value="${MG.esc(g.default_max_body_size || '100m')}" placeholder="例如 100m / 1g / 0" />` +
+            `<div class="mg-chips" style="margin-top:2px">` +
+              ['100m', '500m', '1g', '0'].map(v => `<button type="button" class="mg-chip" data-g-body="${v}">${v === '0' ? '0 不限' : v}</button>`).join('') +
+            `</div>` +
+          `</div>` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">全局默认上游读取超时</label>` +
+            `<input type="text" id="g-read-timeout" class="mg-input mg-input-full" value="${MG.esc(g.default_read_timeout || '300s')}" placeholder="例如 300s / 600s" />` +
+            `<div class="mg-hint">未单独配置超时的站点将继承此值。</div>` +
+          `</div>` +
+        `</div>` +
+
+        `<div class="mg-section-title">局域网 DNS 直连（LAN DNS）</div>` +
+        `<div class="mg-form-grid">` +
+          `<div class="mg-field is-full">` +
+            `<label class="mg-switch">` +
+              `<input type="checkbox" id="g-lan-dns"${g.lan_dns ? ' checked' : ''} />` +
+              `<span class="mg-switch-track"></span>` +
+              `<span class="mg-switch-label">启用局域网直连解析（写入 dnsmasq hosts）</span>` +
+            `</label>` +
+            `<div class="mg-hint">内网访问反代域名时直接解析到路由器局域网地址，不绕公网与回流 NAT。</div>` +
+          `</div>` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">LAN IPv4 地址（留空自动获取）</label>` +
+            `<input type="text" id="g-lan-ip" class="mg-input mg-input-full mg-mono" value="${MG.esc(g.lan_ip)}" placeholder="自动读取 lan 接口 IPv4" />` +
+          `</div>` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">LAN IPv6 地址（可选）</label>` +
+            `<input type="text" id="g-lan-ip6" class="mg-input mg-input-full mg-mono" value="${MG.esc(g.lan_ip6)}" placeholder="可选，如 fd00::1 或固定局域网 IPv6" />` +
+          `</div>` +
+          `<div class="mg-field is-full">` +
+            `<label class="mg-label">当前生效 LAN hosts 预览（${hostsLines.length} 条）</label>` +
+            `<div class="mg-proxy-hosts-list">${hostsLines.length ? hostsLines.map(l => MG.esc(l)).join('<br>') : '<span class="mg-muted">当前暂无生效的局域网直连记录（未启用或尚无有效站点）。</span>'}</div>` +
+          `</div>` +
+        `</div>` +
+
+        `<div class="mg-section-title">全局访问控制（省级地区与白名单）</div>` +
+        `<div class="mg-form-grid">` +
+          `<div class="mg-field is-full">` +
+            `<label class="mg-switch">` +
+              `<input type="checkbox" id="g-acl-enabled"${g.access_enabled ? ' checked' : ''} />` +
+              `<span class="mg-switch-track"></span>` +
+              `<span class="mg-switch-label">启用全局省级地区访问控制（所有「跟随全局」站点生效）</span>` +
+            `</label>` +
+            `<div class="mg-hint">内网私网段、LAN IPv6 前缀及下方白名单始终放行；非允许地区公网访问直接断开（HTTP 444）。</div>` +
+          `</div>` +
+          `<div class="mg-field is-full" id="g-region-wrap"${g.access_enabled ? '' : ' hidden'}>` +
+            `<label class="mg-label">默认允许访问的省级地区</label>` +
+            `<div id="g-region-picker"></div>` +
+          `</div>` +
+          `<div class="mg-field is-full">` +
+            `<label class="mg-label">全局 IP / CIDR 白名单</label>` +
+            `<textarea id="g-whitelist" class="mg-textarea" rows="3" placeholder="每行或空格分隔一个 IP / CIDR，例如：&#10;203.0.113.5&#10;198.51.100.0/24">${MG.esc(g.access_whitelist.join('\n'))}</textarea>` +
+            `<div class="mg-hint">全局白名单对所有启用了地区或局域网限制的站点生效。</div>` +
+          `</div>` +
+        `</div>` +
+      `</div>`;
+
+    const m = MG.modal({
+      title: '全局网络与安全设置',
+      subtitle: '调整 IPv6 监听、默认 308 跳转、LAN 直连解析与全局访问控制策略',
+      size: 'lg',
+      body: bodyHtml,
+      footer: [
+        { label: '取消', close: true },
+        {
+          label: '保存并重载',
+          primary: true,
+          onClick: async (inst, btn) => {
+            const aclEnabled = inst.q('#g-acl-enabled').checked ? 1 : 0;
+            const regions = regionPicker ? regionPicker.getSelected() : g.access_regions;
+            if (aclEnabled && !regions.length) {
+              MG.toast('warn', '启用全局访问控制时请至少选择一个允许的省级地区');
+              return;
+            }
+            const payload = {
+              ipv6_listen: inst.q('#g-ipv6').checked ? 1 : 0,
+              http_redirect: inst.q('#g-redirect').checked ? 1 : 0,
+              default_max_body_size: inst.q('#g-max-body').value.trim() || '100m',
+              default_read_timeout: inst.q('#g-read-timeout').value.trim() || '300s',
+              lan_dns: inst.q('#g-lan-dns').checked ? 1 : 0,
+              lan_ip: inst.q('#g-lan-ip').value.trim(),
+              lan_ip6: inst.q('#g-lan-ip6').value.trim(),
+              access_enabled: aclEnabled,
+              access_regions: regions,
+              access_whitelist: toTokens(inst.q('#g-whitelist').value)
+            };
+            btn.disabled = true;
+            inst.setStatus('正在保存并重载 Nginx...', 'info');
+            const res = await MG.post('proxy_global_save', payload);
+            btn.disabled = false;
+            if (!res || res.success === false) {
+              const msg = (res && res.message) || '保存全局配置失败';
+              inst.setStatus(msg, 'err');
+              MG.toast('err', msg);
+              return;
+            }
+            inst.close();
+            MG.toast('ok', res.message || '全局配置已保存并重载');
+            await loadProxyList(true);
+          }
+        }
+      ],
+      onClose: () => {
+        if (regionPicker && typeof regionPicker.destroy === 'function') regionPicker.destroy();
+      }
+    });
+
+    regionPicker = MG.renderRegionPicker(m.q('#g-region-picker'), {
+      selected: g.access_regions,
+      autoDetectClient: true,
+      collapsible: false
+    });
+
+    m.q('#g-acl-enabled').addEventListener('change', e => {
+      m.q('#g-region-wrap').hidden = !e.target.checked;
+    });
+    m.qa('[data-g-body]').forEach(chip => {
+      chip.addEventListener('click', () => {
+        m.q('#g-max-body').value = chip.getAttribute('data-g-body');
+      });
+    });
+  }
+
+  /* ============== Config Preview & nginx -t Pre-check Modal ============== */
+
+  function openPreviewModal(site) {
+    const isSingle = !!(site && site.id);
+    const title = isSingle ? `单站 Nginx 配置预览 · ${site.domain}` : '完整 Nginx 配置预览与预检';
+    const subtitle = isSingle
+      ? `规则 ${site.name || site.id} 沙箱渲染结果（不影响线上运行配置）`
+      : '在独立沙箱中实时渲染 minigate.conf、stream 与站点配置，支持一键运行临时 nginx -t';
+
+    const bodyHtml =
+      `<div class="mg-stack">` +
+        `<div class="mg-between">` +
+          `<div class="mg-btn-group">` +
+            `<button type="button" class="mg-btn mg-btn-sm mg-btn-primary" id="pv-run-test">▶ 一键运行 nginx -t 预检</button>` +
+            `<button type="button" class="mg-btn mg-btn-sm mg-btn-secondary" id="pv-refresh">刷新预览</button>` +
+          `</div>` +
+          `<button type="button" class="mg-btn mg-btn-sm mg-btn-secondary" id="pv-copy">复制配置</button>` +
+        `</div>` +
+        `<div id="pv-test-result" hidden></div>` +
+        `<pre class="mg-code" id="pv-code">正在渲染配置预览...</pre>` +
+      `</div>`;
+
+    const m = MG.modal({
+      title,
+      subtitle,
+      size: 'xl',
+      body: bodyHtml,
+      footer: [{ label: '关闭', close: true }]
+    });
+
+    let currentConfig = '';
+
+    async function loadPreview() {
+      const codeEl = m.q('#pv-code');
+      codeEl.textContent = '正在沙箱渲染配置...';
+      const params = isSingle ? { id: site.id } : null;
+      const res = await MG.get('proxy_preview', params);
+      if (!res || res.success === false) {
+        currentConfig = '';
+        codeEl.textContent = '# 加载配置预览失败：' + ((res && res.message) || '未知错误');
+        return;
+      }
+      currentConfig = String(res.config || res.content || res.raw || '');
+      codeEl.textContent = currentConfig || '# 暂无可渲染的配置内容';
+    }
+
+    async function runTest() {
+      const btn = m.q('#pv-run-test');
+      const box = m.q('#pv-test-result');
+      btn.disabled = true;
+      box.hidden = false;
+      box.innerHTML = `<div class="mg-alert is-info"><span class="mg-spin"></span><div class="mg-alert-body">正在独立沙箱中执行临时 <code>nginx -t</code> 检查...</div></div>`;
+      const res = await MG.post('proxy_test', {});
+      btn.disabled = false;
+
+      const ok = !!(res && (res.ok === true || (res.success === true && res.ok !== false)));
+      const msg = (res && res.message) || (ok ? '配置检查通过' : 'nginx -t 检查失败');
+      const output = String((res && res.output) || '').trim();
+      const warns = MG.list(res && res.warnings);
+
+      box.innerHTML =
+        `<div class="mg-alert ${ok ? 'is-ok' : 'is-err'}">` +
+          `<div class="mg-alert-body">` +
+            `<div class="mg-alert-title">${ok ? '✓' : '✕'} ${MG.esc(msg)}</div>` +
+            (warns.length ? `<div class="mg-small mg-warn" style="margin-top:4px">告警：${warns.map(w => MG.esc(w)).join('；')}</div>` : '') +
+            (output ? `<pre class="mg-code is-wrap" style="margin-top:8px;max-height:160px">${MG.esc(output)}</pre>` : '') +
+          `</div>` +
+        `</div>`;
+    }
+
+    m.q('#pv-run-test').addEventListener('click', runTest);
+    m.q('#pv-refresh').addEventListener('click', loadPreview);
+    m.q('#pv-copy').addEventListener('click', () => {
+      if (!currentConfig) {
+        MG.toast('warn', '当前没有可复制的配置');
+        return;
+      }
+      MG.copy(currentConfig, 'Nginx 配置已复制到剪贴板');
+    });
+
+    loadPreview();
+  }
+
+  /* ============== Add / Edit 4-Tab Rule Modal ============== */
+
+  function splitHeaderLine(line) {
+    const idx = String(line || '').indexOf(':');
+    if (idx < 0) return { name: String(line || '').trim(), value: '' };
+    return {
+      name: line.slice(0, idx).trim(),
+      value: line.slice(idx + 1).trim()
+    };
+  }
+
+  function inferDdnsInit(site) {
+    const hasDdns = state.ddnsDomains.length > 0;
+    let source = site.domain_source === 'ddns' ? 'ddns' : 'custom';
+    let ddnsRef = site.ddns_ref || '';
+    let subPrefix = '';
+
+    if (source === 'ddns' && !hasDdns) {
+      source = 'custom';
+    }
+    if (source === 'ddns') {
+      let rec = state.ddnsDomains.find(d => d.id === ddnsRef || d.domain === ddnsRef);
+      if (!rec && site.domain) {
+        rec = findDdnsForSite(site);
+      }
+      if (!rec && state.ddnsDomains.length) {
+        rec = state.ddnsDomains[0];
+      }
+      if (rec) {
+        ddnsRef = rec.id;
+        if (rec.domain.startsWith('*.')) {
+          const base = rec.domain.slice(2).toLowerCase();
+          const cur = String(site.domain || '').toLowerCase();
+          if (cur.endsWith('.' + base)) {
+            subPrefix = cur.slice(0, cur.length - base.length - 1);
+          }
+        }
+      }
+    }
+    return { source, ddnsRef, subPrefix };
+  }
+
+  function openSiteModal(existingSite, isClone) {
+    const isNew = !existingSite || !existingSite.id || !!isClone;
+    const extraConfSourceId = (existingSite && (existingSite.id || existingSite._cloneSourceId)) || '';
+    const base = existingSite
+      ? normalizeSite(existingSite)
+      : normalizeSite({
+          enabled: 1,
+          domain_source: state.ddnsDomains.length ? 'ddns' : 'custom',
+          ddns_ref: state.ddnsDomains.length ? state.ddnsDomains[0].id : '',
+          listen_port: 443,
+          target_scheme: 'http',
+          target_addr: '',
+          target_port: 80,
+          target_ssl_verify: 0,
+          ssl: 1,
+          cert_mode: 'auto',
+          http_redirect: 'inherit',
+          http2: 1,
+          hsts: 0,
+          access_mode: 'inherit',
+          lan_dns: 'inherit',
+          websocket: 1,
+          buffering: 0
+        });
+
+    const ddnsInit = inferDdnsInit(base);
+    let currentDomainSource = ddnsInit.source;
+    let currentCertMode = base.cert_mode;
+    let currentHttpRedirect = base.http_redirect;
+    let currentHsts = String(base.hsts);
+    let currentAccessMode = base.access_mode;
+    let currentLanDns = base.lan_dns;
+    let currentPreset = base.preset || '';
+    let stagingLocked = false;
+    let removedAuthUsers = new Set();
+    let extraConfLoaded = false;
+    let extraConfDirty = false;
+    let siteRegionPicker = null;
+    let certMatchSeq = 0;
+    let validateSeq = 0;
+
+    // --- Tab 1: Basic ---
+    const ddnsOptionsHtml = state.ddnsDomains.length
+      ? state.ddnsDomains.map(d =>
+          `<option value="${MG.esc(d.id)}" data-domain="${MG.esc(d.domain)}"${d.id === ddnsInit.ddnsRef ? ' selected' : ''}>${MG.esc(d.domain)}</option>`
+        ).join('')
+      : '<option value="">暂无已配置的 DDNS 域名</option>';
+
+    const tab1Html =
+      `<div class="mg-stack">` +
+        `<div class="mg-form-grid">` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">规则名称 / 备注</label>` +
+            `<input type="text" id="f-name" class="mg-input mg-input-full" value="${MG.esc(base.name)}" placeholder="例如 群晖 NAS、Home Assistant" />` +
+          `</div>` +
+          `<div class="mg-field" style="justify-content:center">` +
+            `<label class="mg-label">规则状态</label>` +
+            `<label class="mg-switch">` +
+              `<input type="checkbox" id="f-enabled"${base.enabled ? ' checked' : ''} />` +
+              `<span class="mg-switch-track"></span>` +
+              `<span class="mg-switch-label">启用该代理规则</span>` +
+            `</label>` +
+          `</div>` +
+
+          `<div class="mg-field is-full">` +
+            `<label class="mg-label">域名来源 <span class="is-req">*</span></label>` +
+            `<div class="mg-row" style="justify-content:space-between">` +
+              `<div class="mg-segmented" id="f-domain-src-seg">` +
+                `<button type="button" class="mg-seg-btn${currentDomainSource === 'ddns' ? ' is-active' : ''}" data-dsrc="ddns"${state.ddnsDomains.length ? '' : ' disabled title="尚未配置动态 DNS 域名"'}>从 DDNS 域名选择</button>` +
+                `<button type="button" class="mg-seg-btn${currentDomainSource === 'custom' ? ' is-active' : ''}" data-dsrc="custom">自定义域名</button>` +
+              `</div>` +
+              (!state.ddnsDomains.length ? `<a class="mg-link mg-xs" href="${MG.esc(pageUrl('ddns'))}">去配置动态 DNS →</a>` : '') +
+            `</div>` +
+          `</div>` +
+
+          `<div class="mg-field is-full" id="f-ddns-box"${currentDomainSource === 'ddns' ? '' : ' hidden'}>` +
+            `<label class="mg-label">选择 DDNS 域名</label>` +
+            `<select id="f-ddns-ref" class="mg-select mg-select-full mg-mono">${ddnsOptionsHtml}</select>` +
+            `<div id="f-wildcard-sub-wrap" style="margin-top:8px" hidden>` +
+              `<label class="mg-label">子域前缀（支持多级前缀，如 <code>nas</code> 或 <code>api.v2</code>）<span class="is-req">*</span></label>` +
+              `<div class="mg-proxy-domain-concat" style="margin-top:4px">` +
+                `<input type="text" id="f-sub-prefix" class="mg-input mg-mono" value="${MG.esc(ddnsInit.subPrefix)}" placeholder="例如 nas 或 api.v2" />` +
+                `<span class="mg-proxy-domain-suffix" id="f-wildcard-suffix">.example.com</span>` +
+              `</div>` +
+              `<div class="mg-hint" id="f-wildcard-preview"></div>` +
+            `</div>` +
+          `</div>` +
+
+          `<div class="mg-field is-full" id="f-custom-domain-box"${currentDomainSource === 'custom' ? '' : ' hidden'}>` +
+            `<label class="mg-label">访问域名 <span class="is-req">*</span></label>` +
+            `<input type="text" id="f-custom-domain" class="mg-input mg-input-full mg-mono" value="${MG.esc(base.domain)}" placeholder="例如 nas.example.com" />` +
+          `</div>` +
+
+          `<div class="mg-field is-full">` +
+            `<label class="mg-label">附加域名别名（可选）</label>` +
+            `<input type="text" id="f-aliases" class="mg-input mg-input-full mg-mono" value="${MG.esc(base.aliases.join(', '))}" placeholder="可选，多个域名用逗号或空格分隔，如 www.example.com, m.example.com" />` +
+          `</div>` +
+
+          `<div class="mg-field is-full">` +
+            `<label class="mg-label">对外监听端口 <span class="is-req">*</span></label>` +
+            `<div class="mg-proxy-inline-row">` +
+              `<input type="number" id="f-listen-port" class="mg-input mg-mono" style="max-width:140px" min="1" max="65535" value="${MG.esc(String(base.listen_port))}" />` +
+              `<div class="mg-chips">` +
+                ['443', '80', '2000', '8443'].map(p => `<button type="button" class="mg-chip${String(base.listen_port) === p ? ' is-active' : ''}" data-lport="${p}">${p}</button>`).join('') +
+              `</div>` +
+            `</div>` +
+          `</div>` +
+        `</div>` +
+
+        `<div class="mg-section-title">上游目标服务</div>` +
+        `<div class="mg-form-grid">` +
+          `<div class="mg-field is-full">` +
+            `<label class="mg-label">目标地址与端口 <span class="is-req">*</span></label>` +
+            `<div class="mg-proxy-inline-row">` +
+              `<select id="f-target-scheme" class="mg-select mg-mono" style="flex:0 0 110px">` +
+                ['http', 'https', 'grpc', 'grpcs'].map(sc => `<option value="${sc}"${base.target_scheme === sc ? ' selected' : ''}>${sc}://</option>`).join('') +
+              `</select>` +
+              `<input type="text" id="f-target-addr" class="mg-input mg-mono" style="flex:2 1 180px" value="${MG.esc(base.target_addr)}" placeholder="192.168.1.100 或 ::1" />` +
+              `<input type="number" id="f-target-port" class="mg-input mg-mono" style="flex:0 0 100px" min="1" max="65535" value="${MG.esc(String(base.target_port))}" placeholder="端口" />` +
+              `<button type="button" class="mg-btn mg-btn-sm mg-btn-secondary" id="f-probe-btn">测试连通</button>` +
+            `</div>` +
+            `<div id="f-probe-result" class="mg-hint" style="margin-top:2px"></div>` +
+          `</div>` +
+
+          `<div class="mg-field" id="f-ssl-upstream-verify-wrap"${(base.target_scheme === 'https' || base.target_scheme === 'grpcs') ? '' : ' hidden'}>` +
+            `<label class="mg-switch">` +
+              `<input type="checkbox" id="f-ignore-ssl"${!base.target_ssl_verify ? ' checked' : ''} />` +
+              `<span class="mg-switch-track"></span>` +
+              `<span class="mg-switch-label">忽略上游自签证书（推荐）</span>` +
+            `</label>` +
+            `<div class="mg-hint">内网 NAS / PVE 等 HTTPS 上游多使用自签证书，默认忽略校验。</div>` +
+          `</div>` +
+          `<div class="mg-field" id="f-ssl-upstream-sni-wrap"${(base.target_scheme === 'https' || base.target_scheme === 'grpcs') ? '' : ' hidden'}>` +
+            `<label class="mg-label">上游 SNI 域名（可选）</label>` +
+            `<input type="text" id="f-target-sni" class="mg-input mg-input-full mg-mono" value="${MG.esc(base.target_sni)}" placeholder="留空默认使用访问域名" />` +
+          `</div>` +
+        `</div>` +
+
+        `<div class="mg-section-title">场景预设模板（一键填充高级选项）</div>` +
+        `<div class="mg-proxy-preset-grid" id="f-preset-chips">` +
+          Object.keys(PRESETS).map(k =>
+            `<button type="button" class="mg-chip${currentPreset === k ? ' is-active' : ''}" data-preset="${k}">${MG.esc(PRESETS[k].label)}</button>`
+          ).join('') +
+        `</div>` +
+      `</div>`;
+
+    // --- Tab 2: HTTPS & Cert ---
+    const certSelectOptions = [
+      `<option value="">— 请选择已有证书 —</option>`
+    ].concat(state.certs.map(c => {
+      const sanTxt = c.san.slice(0, 2).join(', ') + (c.san.length > 2 ? ` +${c.san.length - 2}` : '');
+      const tag = c.is_staging ? ' [测试]' : (c.days_left !== null ? ` [剩${c.days_left}天]` : '');
+      return `<option value="${MG.esc(c.id)}"${base.cert_id === c.id ? ' selected' : ''}>${MG.esc(c.name || c.id)}${sanTxt ? ' (' + MG.esc(sanTxt) + ')' : ''}${MG.esc(tag)}</option>`;
+    })).join('');
+
+    const tab2Html =
+      `<div class="mg-stack">` +
+        `<div class="mg-field">` +
+          `<label class="mg-switch">` +
+            `<input type="checkbox" id="f-ssl"${base.ssl ? ' checked' : ''} />` +
+            `<span class="mg-switch-track"></span>` +
+            `<span class="mg-switch-label">启用 HTTPS 加密访问</span>` +
+          `</label>` +
+          `<div class="mg-hint">关闭后将以明文 HTTP 协议提供服务。</div>` +
+        `</div>` +
+
+        `<div id="f-ssl-options" class="mg-stack"${base.ssl ? '' : ' hidden'}>` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">证书匹配模式</label>` +
+            `<div class="mg-segmented" id="f-cert-mode-seg">` +
+              `<button type="button" class="mg-seg-btn${currentCertMode === 'auto' ? ' is-active' : ''}" data-cmode="auto">自动匹配（推荐）</button>` +
+              `<button type="button" class="mg-seg-btn${currentCertMode === 'manual' ? ' is-active' : ''}" data-cmode="manual">手动指定证书</button>` +
+            `</div>` +
+          `</div>` +
+
+          `<div class="mg-field" id="f-manual-cert-wrap"${currentCertMode === 'manual' ? '' : ' hidden'}>` +
+            `<label class="mg-label">选择已签发 / 上传的证书</label>` +
+            `<select id="f-cert-id" class="mg-select mg-select-full">${certSelectOptions}</select>` +
+          `</div>` +
+
+          `<div id="f-cert-match-card" class="mg-proxy-cert-card">` +
+            `<span class="mg-muted mg-small">输入域名后将自动匹配可用证书...</span>` +
+          `</div>` +
+
+          `<div class="mg-form-grid">` +
+            `<div class="mg-field">` +
+              `<label class="mg-label">同端口 HTTP → HTTPS 308 跳转</label>` +
+              `<div class="mg-segmented" id="f-redirect-seg">` +
+                `<button type="button" class="mg-seg-btn${currentHttpRedirect === 'inherit' ? ' is-active' : ''}" data-redir="inherit">跟随全局(${state.global.http_redirect ? '开' : '关'})</button>` +
+                `<button type="button" class="mg-seg-btn${currentHttpRedirect === '1' ? ' is-active' : ''}" data-redir="1">开启</button>` +
+                `<button type="button" class="mg-seg-btn${currentHttpRedirect === '0' ? ' is-active' : ''}" data-redir="0">关闭</button>` +
+              `</div>` +
+              `<div class="mg-hint">通过 nginx-mod-stream 在同一端口同时接受 HTTP 与 HTTPS 请求。</div>` +
+            `</div>` +
+
+            `<div class="mg-field" style="justify-content:center">` +
+              `<label class="mg-label">传输协议</label>` +
+              `<label class="mg-switch">` +
+                `<input type="checkbox" id="f-http2"${base.http2 ? ' checked' : ''} />` +
+                `<span class="mg-switch-track"></span>` +
+                `<span class="mg-switch-label">启用 HTTP/2（推荐，gRPC 必选）</span>` +
+              `</label>` +
+            `</div>` +
+
+            `<div class="mg-field is-full">` +
+              `<label class="mg-label">HSTS 严格传输安全（可选）</label>` +
+              `<div class="mg-segmented" id="f-hsts-seg">` +
+                `<button type="button" class="mg-seg-btn${currentHsts === '0' ? ' is-active' : ''}" data-hsts="0">关闭（默认）</button>` +
+                `<button type="button" class="mg-seg-btn${currentHsts === '1' ? ' is-active' : ''}" data-hsts="1">仅当前域</button>` +
+                `<button type="button" class="mg-seg-btn${currentHsts === '2' ? ' is-active' : ''}" data-hsts="2">含子域名</button>` +
+              `</div>` +
+              `<div id="f-hsts-warn" class="mg-alert is-warn" style="margin-top:6px" hidden>` +
+                `<div class="mg-alert-body">⚠ 检测到当前匹配为 <strong>Staging 测试证书</strong>，为防止浏览器长期缓存 HSTS 导致无法跳过证书警告，已自动禁用 HSTS。签发正式证书后可重新开启。</div>` +
+              `</div>` +
+            `</div>` +
+          `</div>` +
+        `</div>` +
+      `</div>`;
+
+    // --- Tab 3: Access Control & Security ---
+    const tab3Html =
+      `<div class="mg-stack">` +
+        `<div class="mg-field">` +
+          `<label class="mg-label">站点访问策略</label>` +
+          `<div class="mg-segmented" id="f-access-seg">` +
+            `<button type="button" class="mg-seg-btn${currentAccessMode === 'inherit' ? ' is-active' : ''}" data-amode="inherit">跟随全局</button>` +
+            `<button type="button" class="mg-seg-btn${currentAccessMode === 'public' ? ' is-active' : ''}" data-amode="public">公开访问</button>` +
+            `<button type="button" class="mg-seg-btn${currentAccessMode === 'lan_only' ? ' is-active' : ''}" data-amode="lan_only">仅局域网</button>` +
+            `<button type="button" class="mg-seg-btn${currentAccessMode === 'geo' ? ' is-active' : ''}" data-amode="geo">自定义省级地区</button>` +
+          `</div>` +
+        `</div>` +
+
+        `<div class="mg-field" id="f-site-region-wrap"${currentAccessMode === 'geo' ? '' : ' hidden'}>` +
+          `<label class="mg-label">允许访问该站点的省级地区</label>` +
+          `<div id="f-site-region-picker"></div>` +
+        `</div>` +
+
+        `<div class="mg-form-grid">` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">站点 IP / CIDR 白名单</label>` +
+            `<textarea id="f-allow-ip" class="mg-textarea" rows="3" placeholder="每行或空格分隔，最高优先级放行">${MG.esc(base.allow_ip.join('\n'))}</textarea>` +
+          `</div>` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">站点 IP / CIDR 黑名单</label>` +
+            `<textarea id="f-deny-ip" class="mg-textarea" rows="3" placeholder="每行或空格分隔，直接拒绝 (444)">${MG.esc(base.deny_ip.join('\n'))}</textarea>` +
+          `</div>` +
+        `</div>` +
+
+        `<div class="mg-section-title">HTTP 基础认证（Basic Auth）</div>` +
+        `<div class="mg-field">` +
+          `<label class="mg-switch">` +
+            `<input type="checkbox" id="f-auth-enabled"${base.auth_enabled ? ' checked' : ''} />` +
+            `<span class="mg-switch-track"></span>` +
+            `<span class="mg-switch-label">启用浏览器账号密码弹窗保护</span>` +
+          `</label>` +
+        `</div>` +
+
+        `<div id="f-auth-box" class="mg-stack"${base.auth_enabled ? '' : ' hidden'}>` +
+          `<div class="mg-form-grid">` +
+            `<div class="mg-field is-full">` +
+              `<label class="mg-label">认证提示语（Realm）</label>` +
+              `<input type="text" id="f-auth-realm" class="mg-input mg-input-full" value="${MG.esc(base.auth_realm || 'Restricted')}" placeholder="Restricted" />` +
+            `</div>` +
+            `<div class="mg-field is-full">` +
+              `<label class="mg-label">已配置账号</label>` +
+              `<div id="f-auth-users-list" class="mg-chips"></div>` +
+            `</div>` +
+            `<div class="mg-field">` +
+              `<label class="mg-label">新增 / 更新用户名</label>` +
+              `<input type="text" id="f-auth-user" class="mg-input mg-input-full" autocomplete="off" placeholder="留空不修改现有账号" />` +
+            `</div>` +
+            `<div class="mg-field">` +
+              `<label class="mg-label">密码（留空保持不变）</label>` +
+              `<input type="password" id="f-auth-pass" class="mg-input mg-input-full" autocomplete="new-password" placeholder="输入新密码，SHA-512 加密保存" />` +
+            `</div>` +
+          `</div>` +
+        `</div>` +
+
+        `<div class="mg-section-title">局域网直连与隐私</div>` +
+        `<div class="mg-form-grid">` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">站点 LAN 直连解析</label>` +
+            `<div class="mg-segmented" id="f-landns-seg">` +
+              `<button type="button" class="mg-seg-btn${currentLanDns === 'inherit' ? ' is-active' : ''}" data-landns="inherit">跟随全局</button>` +
+              `<button type="button" class="mg-seg-btn${currentLanDns === '1' ? ' is-active' : ''}" data-landns="1">开启</button>` +
+              `<button type="button" class="mg-seg-btn${currentLanDns === '0' ? ' is-active' : ''}" data-landns="0">排除</button>` +
+            `</div>` +
+          `</div>` +
+          `<div class="mg-field" style="justify-content:center">` +
+            `<label class="mg-label">搜索引擎控制</label>` +
+            `<label class="mg-switch">` +
+              `<input type="checkbox" id="f-noindex"${base.noindex ? ' checked' : ''} />` +
+              `<span class="mg-switch-track"></span>` +
+              `<span class="mg-switch-label">禁止搜索引擎收录 (X-Robots-Tag: noindex)</span>` +
+            `</label>` +
+          `</div>` +
+        `</div>` +
+      `</div>`;
+
+    // --- Tab 4: Advanced Nginx Options ---
+    const tab4Html =
+      `<div class="mg-stack">` +
+        `<div class="mg-section-title">上传大小与超时控制</div>` +
+        `<div class="mg-form-grid">` +
+          `<div class="mg-field is-full">` +
+            `<label class="mg-label">上传体积上限 (client_max_body_size)</label>` +
+            `<div class="mg-proxy-inline-row">` +
+              `<input type="text" id="f-max-body" class="mg-input mg-mono" style="max-width:160px" value="${MG.esc(base.max_body_size)}" placeholder="留空跟随全局(${MG.esc(state.global.default_max_body_size)})" />` +
+              `<div class="mg-chips">` +
+                ['100m', '1g', '10g', '0'].map(v => `<button type="button" class="mg-chip" data-body-chip="${v}">${v === '0' ? '0 不限' : v}</button>`).join('') +
+              `</div>` +
+            `</div>` +
+          `</div>` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">连接超时 (connect_timeout)</label>` +
+            `<input type="text" id="f-cto" class="mg-input mg-input-full mg-mono" value="${MG.esc(base.connect_timeout)}" placeholder="例如 10s（留空默认）" />` +
+          `</div>` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">读取超时 (read_timeout)</label>` +
+            `<input type="text" id="f-rto" class="mg-input mg-input-full mg-mono" value="${MG.esc(base.read_timeout)}" placeholder="留空跟随全局(${MG.esc(state.global.default_read_timeout)})" />` +
+          `</div>` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">发送超时 (send_timeout)</label>` +
+            `<input type="text" id="f-sto" class="mg-input mg-input-full mg-mono" value="${MG.esc(base.send_timeout)}" placeholder="例如 300s（留空默认）" />` +
+          `</div>` +
+          `<div class="mg-field">` +
+            `<label class="mg-label">请求缓冲 (proxy_request_buffering)</label>` +
+            `<select id="f-req-buf" class="mg-select mg-select-full">` +
+              `<option value=""${base.request_buffering === '' ? ' selected' : ''}>默认（Nginx 默认）</option>` +
+              `<option value="0"${base.request_buffering === '0' ? ' selected' : ''}>关闭（大文件上传/流式推荐）</option>` +
+              `<option value="1"${base.request_buffering === '1' ? ' selected' : ''}>开启</option>` +
+            `</select>` +
+          `</div>` +
+          `<div class="mg-field">` +
+            `<label class="mg-switch">` +
+              `<input type="checkbox" id="f-ws"${base.websocket ? ' checked' : ''} />` +
+              `<span class="mg-switch-track"></span>` +
+              `<span class="mg-switch-label">支持 WebSocket (Upgrade)</span>` +
+            `</label>` +
+          `</div>` +
+          `<div class="mg-field">` +
+            `<label class="mg-switch">` +
+              `<input type="checkbox" id="f-buf"${base.buffering ? ' checked' : ''} />` +
+              `<span class="mg-switch-track"></span>` +
+              `<span class="mg-switch-label">开启响应缓冲 (proxy_buffering)</span>` +
+            `</label>` +
+          `</div>` +
+        `</div>` +
+
+        `<div class="mg-section-title">` +
+          `<div class="mg-between">` +
+            `<span>多路径路由子表 (proxy_location)</span>` +
+            `<button type="button" class="mg-btn mg-btn-xs mg-btn-secondary" id="f-add-loc">+ 添加路径路由</button>` +
+          `</div>` +
+        `</div>` +
+        `<div id="f-loc-list" class="mg-stack" style="gap:8px"></div>` +
+
+        `<div class="mg-section-title">` +
+          `<div class="mg-between">` +
+            `<span>自定义请求头 (proxy_set_header)</span>` +
+            `<button type="button" class="mg-btn mg-btn-xs mg-btn-secondary" id="f-add-req-hdr">+ 添加请求头</button>` +
+          `</div>` +
+        `</div>` +
+        `<div id="f-req-hdr-list" class="mg-stack" style="gap:6px"></div>` +
+
+        `<div class="mg-section-title">` +
+          `<div class="mg-between">` +
+            `<span>自定义响应头 (add_header)</span>` +
+            `<button type="button" class="mg-btn mg-btn-xs mg-btn-secondary" id="f-add-resp-hdr">+ 添加响应头</button>` +
+          `</div>` +
+        `</div>` +
+        `<div id="f-resp-hdr-list" class="mg-stack" style="gap:6px"></div>` +
+
+        `<div class="mg-section-title">自定义 Nginx 片段（高级）</div>` +
+        `<div class="mg-field">` +
+          `<label class="mg-switch">` +
+            `<input type="checkbox" id="f-extra-enabled"${base.extra_conf_enabled ? ' checked' : ''} />` +
+            `<span class="mg-switch-track"></span>` +
+            `<span class="mg-switch-label">启用当前站点的自定义 Nginx 片段</span>` +
+          `</label>` +
+        `</div>` +
+        `<div id="f-extra-box" class="mg-stack"${base.extra_conf_enabled ? '' : ' hidden'}>` +
+          `<div class="mg-alert is-warn">` +
+            `<div class="mg-alert-body">⚠ <strong>风险提示</strong>：自定义片段将直接注入本站点 <code>server {}</code> 块中。保存前系统将自动执行 <code>nginx -t</code> 预检，若配置有误会自动回滚，不影响线上运行中的服务。</div>` +
+          `</div>` +
+          `<textarea id="f-extra-conf" class="mg-textarea" rows="6" placeholder="# 例如：&#10;proxy_hide_header X-Powered-By;&#10;expires 7d;"></textarea>` +
+        `</div>` +
+      `</div>`;
+
+    const modalInst = MG.modal({
+      title: isNew ? (isClone ? '克隆代理规则' : '添加代理规则') : `编辑代理规则 · ${base.name || base.domain}`,
+      size: 'lg',
+      preview: '正在初始化映射预览...',
+      status: '准备就绪',
+      tabs: [
+        { id: 'basic', label: '基础设置', content: tab1Html },
+        { id: 'ssl', label: 'HTTPS 与证书', content: tab2Html },
+        { id: 'access', label: '访问控制与安全', content: tab3Html },
+        { id: 'advanced', label: '高级 Nginx 选项', content: tab4Html }
+      ],
+      activeTab: 'basic',
+      footer: [
+        { label: '取消', close: true },
+        {
+          label: '保存并生效',
+          primary: true,
+          id: 'mg-site-save-btn',
+          onClick: handleSave
+        }
+      ],
+      onTabChange: tid => {
+        if (tid === 'ssl') triggerCertMatch();
+        if (tid === 'advanced' && modalInst.q('#f-extra-enabled').checked) ensureExtraConfLoaded();
+      },
+      onClose: () => {
+        debouncedCertMatch.cancel();
+        debouncedValidate.cancel();
+        if (siteRegionPicker && typeof siteRegionPicker.destroy === 'function') {
+          siteRegionPicker.destroy();
+        }
+      }
+    });
+
+    /* --- Modal Helper Functions --- */
+
+    function resolveDomain() {
+      if (currentDomainSource === 'ddns' && state.ddnsDomains.length) {
+        const sel = modalInst.q('#f-ddns-ref');
+        const opt = sel && sel.options[sel.selectedIndex];
+        const raw = (opt && opt.getAttribute('data-domain')) || '';
+        if (raw.startsWith('*.')) {
+          const baseDom = raw.slice(2);
+          const prefix = modalInst.q('#f-sub-prefix').value.trim().replace(/^\.+|\.+$/g, '');
+          return prefix ? `${prefix}.${baseDom}` : '';
+        }
+        return raw;
+      }
+      return modalInst.q('#f-custom-domain').value.trim();
+    }
+
+    function updateWildcardUi() {
+      const sel = modalInst.q('#f-ddns-ref');
+      const wrap = modalInst.q('#f-wildcard-sub-wrap');
+      if (!sel || !wrap) return;
+      const opt = sel.options[sel.selectedIndex];
+      const raw = (opt && opt.getAttribute('data-domain')) || '';
+      if (currentDomainSource === 'ddns' && raw.startsWith('*.')) {
+        const baseDom = raw.slice(2);
+        wrap.hidden = false;
+        modalInst.q('#f-wildcard-suffix').textContent = '.' + baseDom;
+        const prefix = modalInst.q('#f-sub-prefix').value.trim().replace(/^\.+|\.+$/g, '');
+        const preview = modalInst.q('#f-wildcard-preview');
+        preview.innerHTML = prefix
+          ? `完整域名：<code class="mg-code-inline">${MG.esc(prefix + '.' + baseDom)}</code>`
+          : '请输入子域前缀以拼接完整域名';
+      } else {
+        wrap.hidden = true;
+      }
+    }
+
+    function updatePreviewStrip() {
+      const ssl = modalInst.q('#f-ssl').checked;
+      const scheme = ssl ? 'https' : 'http';
+      const dom = resolveDomain() || '<未填写域名>';
+      const lport = toInt(modalInst.q('#f-listen-port').value, ssl ? 443 : 80);
+      const omitPort = (scheme === 'https' && lport === 443) || (scheme === 'http' && lport === 80);
+      const front = `${scheme}://${dom}${omitPort ? '' : ':' + lport}`;
+
+      const tScheme = modalInst.q('#f-target-scheme').value || 'http';
+      const tAddr = formatHost(modalInst.q('#f-target-addr').value.trim()) || '<上游地址>';
+      const tPort = modalInst.q('#f-target-port').value.trim() || '80';
+      const back = `${tScheme}://${tAddr}:${tPort}`;
+
+      const locCount = collectLocations().length;
+      const extraTag = locCount > 0 ? ` <span class="mg-tag-micro is-info">+${locCount} 子路径</span>` : '';
+      modalInst.setPreview(
+        `<span class="mg-bold">${MG.esc(front)}</span>` +
+        `<span class="mg-proxy-preview-arrow">→</span>` +
+        `<span>${MG.esc(back)}</span>` +
+        extraTag
+      );
+    }
+
+    function renderAuthUsers() {
+      const listEl = modalInst.q('#f-auth-users-list');
+      const remaining = base.auth_users.filter(u => !removedAuthUsers.has(u));
+      if (!remaining.length) {
+        listEl.innerHTML = '<span class="mg-muted mg-xs">暂无已保存的账号，请在下方输入用户名与密码添加</span>';
+        return;
+      }
+      listEl.innerHTML = remaining.map(u =>
+        `<span class="mg-chip is-active">` +
+          `<span>${MG.esc(u)}</span>` +
+          `<button type="button" class="mg-chip-remove" data-rm-user="${MG.esc(u)}" title="移除账号 ${MG.esc(u)}">×</button>` +
+        `</span>`
+      ).join('');
+      listEl.querySelectorAll('[data-rm-user]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          removedAuthUsers.add(btn.getAttribute('data-rm-user'));
+          renderAuthUsers();
+        });
+      });
+    }
+
+    function addLocationRow(loc) {
+      const l = loc || { enabled: 1, match_type: 'prefix', path: '/api', target_scheme: '', target_addr: '', target_port: '', target_path: '', websocket: 1 };
+      const listEl = modalInst.q('#f-loc-list');
+      const emptyHint = listEl.querySelector('.mg-loc-empty');
+      if (emptyHint) emptyHint.remove();
+
+      const row = document.createElement('div');
+      row.className = 'mg-proxy-subtable-row';
+      row.setAttribute('data-loc-id', l.id || '');
+      row.innerHTML =
+        `<input type="checkbox" class="loc-en" title="启用该路径"${toBool(l.enabled) ? ' checked' : ''} />` +
+        `<select class="mg-select loc-type" title="匹配类型">` +
+          `<option value="prefix"${l.match_type === 'prefix' ? ' selected' : ''}>前缀</option>` +
+          `<option value="exact"${l.match_type === 'exact' ? ' selected' : ''}>精确 =</option>` +
+          `<option value="regex"${l.match_type === 'regex' ? ' selected' : ''}>正则 ~</option>` +
+        `</select>` +
+        `<input type="text" class="mg-input mg-mono loc-path" value="${MG.esc(l.path)}" placeholder="/api" />` +
+        `<select class="mg-select mg-mono loc-scheme" title="上游协议">` +
+          `<option value=""${!l.target_scheme ? ' selected' : ''}>同主站</option>` +
+          `<option value="http"${l.target_scheme === 'http' ? ' selected' : ''}>http</option>` +
+          `<option value="https"${l.target_scheme === 'https' ? ' selected' : ''}>https</option>` +
+          `<option value="grpc"${l.target_scheme === 'grpc' ? ' selected' : ''}>grpc</option>` +
+          `<option value="grpcs"${l.target_scheme === 'grpcs' ? ' selected' : ''}>grpcs</option>` +
+        `</select>` +
+        `<input type="text" class="mg-input mg-mono loc-addr" value="${MG.esc(l.target_addr)}" placeholder="地址(留空同主站)" />` +
+        `<input type="number" class="mg-input mg-mono loc-port" value="${MG.esc(l.target_port)}" placeholder="端口" min="1" max="65535" />` +
+        `<input type="text" class="mg-input mg-mono loc-tpath" value="${MG.esc(l.target_path)}" placeholder="重写路径(可选)" />` +
+        `<label class="mg-row" style="gap:4px;margin:0;white-space:nowrap;font-size:12px" title="WebSocket"><input type="checkbox" class="loc-ws"${toBool(l.websocket) ? ' checked' : ''} />WS</label>` +
+        `<button type="button" class="mg-btn mg-btn-xs mg-btn-danger-outline loc-del" title="删除路径">✕</button>`;
+
+      row.querySelector('.loc-del').addEventListener('click', () => {
+        row.remove();
+        ensureSublistPlaceholders();
+        updatePreviewStrip();
+      });
+      listEl.appendChild(row);
+      updatePreviewStrip();
+    }
+
+    function addHeaderRow(containerSel, hdr) {
+      const h = hdr || { name: '', value: '' };
+      const listEl = modalInst.q(containerSel);
+      const emptyHint = listEl.querySelector('.mg-hdr-empty');
+      if (emptyHint) emptyHint.remove();
+
+      const row = document.createElement('div');
+      row.className = 'mg-proxy-kv-row';
+      row.innerHTML =
+        `<input type="text" class="mg-input mg-mono hdr-name" value="${MG.esc(h.name)}" placeholder="Header 名称，如 X-Custom-Header" />` +
+        `<input type="text" class="mg-input mg-mono hdr-val" value="${MG.esc(h.value)}" placeholder="Header 值" />` +
+        `<button type="button" class="mg-btn mg-btn-xs mg-btn-danger-outline hdr-del" title="删除">✕</button>`;
+      row.querySelector('.hdr-del').addEventListener('click', () => {
+        row.remove();
+        ensureSublistPlaceholders();
+      });
+      listEl.appendChild(row);
+    }
+
+    function ensureSublistPlaceholders() {
+      const locList = modalInst.q('#f-loc-list');
+      if (!locList.querySelector('.mg-proxy-subtable-row')) {
+        locList.innerHTML = '<div class="mg-muted mg-xs mg-loc-empty">未配置子路径路由（所有路径均转发至主上游）。</div>';
+      }
+      const reqList = modalInst.q('#f-req-hdr-list');
+      if (!reqList.querySelector('.mg-proxy-kv-row')) {
+        reqList.innerHTML = '<div class="mg-muted mg-xs mg-hdr-empty">无自定义请求头</div>';
+      }
+      const respList = modalInst.q('#f-resp-hdr-list');
+      if (!respList.querySelector('.mg-proxy-kv-row')) {
+        respList.innerHTML = '<div class="mg-muted mg-xs mg-hdr-empty">无自定义响应头</div>';
+      }
+    }
+
+    function collectLocations() {
+      const rows = modalInst.qa('#f-loc-list .mg-proxy-subtable-row');
+      return rows.map(row => {
+        const path = row.querySelector('.loc-path').value.trim();
+        if (!path) return null;
+        const portRaw = row.querySelector('.loc-port').value.trim();
+        return {
+          id: row.getAttribute('data-loc-id') || '',
+          enabled: row.querySelector('.loc-en').checked ? 1 : 0,
+          match_type: row.querySelector('.loc-type').value || 'prefix',
+          path,
+          target_scheme: row.querySelector('.loc-scheme').value || '',
+          target_addr: row.querySelector('.loc-addr').value.trim(),
+          target_port: portRaw ? toInt(portRaw, 0) : '',
+          target_path: row.querySelector('.loc-tpath').value.trim(),
+          websocket: row.querySelector('.loc-ws').checked ? 1 : 0
+        };
+      }).filter(Boolean);
+    }
+
+    function collectHeaders(containerSel) {
+      const rows = modalInst.qa(containerSel + ' .mg-proxy-kv-row');
+      return rows.map(row => {
+        const name = row.querySelector('.hdr-name').value.trim();
+        const val = row.querySelector('.hdr-val').value.trim();
+        if (!name || !val) return null;
+        return `${name}: ${val}`;
+      }).filter(Boolean);
+    }
+
+    function buildDraft() {
+      const scheme = modalInst.q('#f-target-scheme').value || 'http';
+      const ssl = modalInst.q('#f-ssl').checked ? 1 : 0;
+      const isTlsUpstream = scheme === 'https' || scheme === 'grpcs';
+      const ignoreSsl = modalInst.q('#f-ignore-ssl').checked;
+      const ddnsRef = currentDomainSource === 'ddns' ? (modalInst.q('#f-ddns-ref').value || '') : '';
+      const authUser = modalInst.q('#f-auth-user').value.trim();
+      const authPass = modalInst.q('#f-auth-pass').value;
+      const extraEnabled = modalInst.q('#f-extra-enabled').checked ? 1 : 0;
+
+      const draft = {
+        id: isNew ? '' : base.id,
+        enabled: modalInst.q('#f-enabled').checked ? 1 : 0,
+        name: modalInst.q('#f-name').value.trim(),
+        domain: resolveDomain(),
+        aliases: toTokens(modalInst.q('#f-aliases').value),
+        domain_source: currentDomainSource,
+        ddns_ref: ddnsRef,
+        listen_port: toInt(modalInst.q('#f-listen-port').value, ssl ? 443 : 80),
+        target_scheme: scheme,
+        target_addr: modalInst.q('#f-target-addr').value.trim(),
+        target_port: toInt(modalInst.q('#f-target-port').value, 80),
+        target_ssl_verify: isTlsUpstream ? (ignoreSsl ? 0 : 1) : 0,
+        target_sni: isTlsUpstream ? modalInst.q('#f-target-sni').value.trim() : '',
+        ssl,
+        cert_mode: currentCertMode,
+        cert_id: currentCertMode === 'manual' ? (modalInst.q('#f-cert-id').value || '') : '',
+        http_redirect: currentHttpRedirect,
+        http2: modalInst.q('#f-http2').checked ? 1 : 0,
+        hsts: stagingLocked ? 0 : toInt(currentHsts, 0),
+        access_mode: currentAccessMode,
+        access_regions: currentAccessMode === 'geo' && siteRegionPicker ? siteRegionPicker.getSelected() : [],
+        allow_ip: toTokens(modalInst.q('#f-allow-ip').value),
+        deny_ip: toTokens(modalInst.q('#f-deny-ip').value),
+        auth_enabled: modalInst.q('#f-auth-enabled').checked ? 1 : 0,
+        auth_realm: modalInst.q('#f-auth-realm').value.trim() || 'Restricted',
+        lan_dns: currentLanDns,
+        noindex: modalInst.q('#f-noindex').checked ? 1 : 0,
+        preset: currentPreset,
+        websocket: modalInst.q('#f-ws').checked ? 1 : 0,
+        max_body_size: modalInst.q('#f-max-body').value.trim(),
+        connect_timeout: modalInst.q('#f-cto').value.trim(),
+        read_timeout: modalInst.q('#f-rto').value.trim(),
+        send_timeout: modalInst.q('#f-sto').value.trim(),
+        buffering: modalInst.q('#f-buf').checked ? 1 : 0,
+        request_buffering: modalInst.q('#f-req-buf').value,
+        custom_req_header: collectHeaders('#f-req-hdr-list'),
+        custom_resp_header: collectHeaders('#f-resp-hdr-list'),
+        extra_conf_enabled: extraEnabled,
+        locations: collectLocations()
+      };
+
+      if (authUser && authPass) {
+        draft.auth_user = authUser;
+        draft.auth_pass = authPass;
+      }
+      if (removedAuthUsers.size) {
+        draft.auth_remove_users = Array.from(removedAuthUsers);
+      }
+      if (extraConfDirty || (isNew && extraEnabled)) {
+        draft.extra_conf = modalInst.q('#f-extra-conf').value;
+      }
+      return draft;
+    }
+
+    function applyHstsStagingLock(isStaging) {
+      stagingLocked = !!isStaging;
+      const warnEl = modalInst.q('#f-hsts-warn');
+      warnEl.hidden = !stagingLocked;
+      modalInst.qa('#f-hsts-seg .mg-seg-btn').forEach(btn => {
+        const v = btn.getAttribute('data-hsts');
+        if (stagingLocked) {
+          btn.disabled = v !== '0';
+          btn.classList.toggle('is-active', v === '0');
+        } else {
+          btn.disabled = false;
+          btn.classList.toggle('is-active', v === currentHsts);
+        }
+      });
+    }
+
+    async function triggerCertMatch() {
+      const card = modalInst.q('#f-cert-match-card');
+      if (!modalInst.q('#f-ssl').checked) {
+        applyHstsStagingLock(false);
+        return;
+      }
+      const dom = resolveDomain();
+      const cid = currentCertMode === 'manual' ? modalInst.q('#f-cert-id').value : '';
+      const acmeLink = pageUrl('acme', dom ? { domain: dom } : null);
+
+      if (!dom) {
+        applyHstsStagingLock(false);
+        card.className = 'mg-proxy-cert-card';
+        card.innerHTML = '<span class="mg-muted mg-small">请先在「基础设置」中填写或选择访问域名，系统将实时匹配证书。</span>';
+        return;
+      }
+
+      if (currentCertMode === 'manual' && !cid) {
+        applyHstsStagingLock(false);
+        card.className = 'mg-proxy-cert-card is-warn';
+        card.innerHTML =
+          `<div class="mg-between">` +
+            `<span class="mg-warn mg-bold">请选择一个证书，或切换为自动匹配</span>` +
+            `<a class="mg-btn mg-btn-xs mg-btn-secondary" href="${MG.esc(acmeLink)}">去申请/上传证书 →</a>` +
+          `</div>`;
+        return;
+      }
+
+      const seq = ++certMatchSeq;
+      card.className = 'mg-proxy-cert-card';
+      card.innerHTML = '<span class="mg-muted mg-small"><span class="mg-spin" style="width:12px;height:12px"></span> 正在匹配证书...</span>';
+
+      const params = { domain: dom, mode: currentCertMode };
+      if (cid) params.cert_id = cid;
+      const res = await MG.get('proxy_cert_match', params);
+      if (seq !== certMatchSeq) return;
+
+      const matched = !!(res && (res.matched === true || (res.data && res.data.matched === true)));
+      const info = (res && res.matched !== undefined) ? res : ((res && res.data) || {});
+      const matchedId = String(info.cert_id || info.id || cid || '');
+      const localCert = findCertById(matchedId);
+
+      if (!matched) {
+        applyHstsStagingLock(false);
+        card.className = 'mg-proxy-cert-card is-err';
+        card.innerHTML =
+          `<div class="mg-between">` +
+            `<div>` +
+              `<div class="mg-err mg-bold">❌ 未找到覆盖 ${MG.esc(dom)} 的可用证书</div>` +
+              `<div class="mg-hint">${MG.esc(info.message || '启用 HTTPS 需要有效证书，否则 Nginx 将跳过该站点。')}</div>` +
+            `</div>` +
+            `<a class="mg-btn mg-btn-sm mg-btn-primary" href="${MG.esc(acmeLink)}">去申请通配符/单域证书 →</a>` +
+          `</div>`;
+        return;
+      }
+
+      const isStaging = String(info.env || '').toLowerCase() === 'staging' ||
+        toBool(info.is_staging) ||
+        (localCert && localCert.is_staging);
+      applyHstsStagingLock(isStaging);
+
+      let daysLeft = info.days_left;
+      if ((daysLeft === undefined || daysLeft === null) && info.expires_epoch) {
+        const ep = Number(info.expires_epoch);
+        if (Number.isFinite(ep) && ep > 0) daysLeft = Math.floor((ep - Date.now() / 1000) / 86400);
+      }
+      if ((daysLeft === undefined || daysLeft === null) && localCert) {
+        daysLeft = localCert.days_left;
+      }
+
+      const sans = toTokens(info.san).length ? toTokens(info.san) : (localCert ? localCert.san : []);
+      const clientMismatch = currentCertMode === 'manual' && sans.length > 0 && sanMatchRank(dom, sans) === 0;
+      const isMismatch = info.match_type === 'manual_mismatch' || clientMismatch;
+      const certLabel = (localCert && localCert.name) || info.name || matchedId;
+      const matchDesc = info.match_type === 'exact'
+        ? '精确匹配'
+        : (info.match_type === 'wildcard' ? '通配符匹配' : (currentCertMode === 'manual' ? '手动指定' : '已匹配'));
+
+      if (isMismatch) {
+        card.className = 'mg-proxy-cert-card is-err';
+        card.innerHTML =
+          `<div class="mg-err mg-bold">❌ 证书 SAN 不覆盖当前域名 ${MG.esc(dom)}</div>` +
+          `<div class="mg-small">当前证书：<code>${MG.esc(certLabel)}</code>` +
+            (sans.length ? ` · SAN：<code>${MG.esc(sans.join(', '))}</code>` : '') +
+          `</div>` +
+          `<div class="mg-hint">强制使用会导致浏览器报错证书域名不匹配，建议更换证书或重新签发。</div>`;
+        return;
+      }
+
+      const cls = isStaging ? 'is-warn' : (daysLeft !== null && daysLeft <= 14 ? 'is-warn' : 'is-ok');
+      card.className = 'mg-proxy-cert-card ' + cls;
+      card.innerHTML =
+        `<div class="mg-between">` +
+          `<div class="mg-bold ${isStaging ? 'mg-warn' : 'mg-ok'}">${isStaging ? '⚠ 匹配到 Staging 测试证书' : '🔒 已匹配有效证书'} · ${MG.esc(certLabel)}</div>` +
+          `<span class="mg-badge ${isStaging ? 'is-warn' : 'is-ok'}">${MG.esc(matchDesc)}${daysLeft !== null ? ' · 剩 ' + daysLeft + ' 天' : ''}</span>` +
+        `</div>` +
+        (sans.length ? `<div class="mg-xs mg-muted">覆盖 SAN：<span class="mg-mono">${MG.esc(sans.join(', '))}</span></div>` : '');
+    }
+
+    const debouncedCertMatch = MG.debounce(triggerCertMatch, 350);
+
+    async function runValidate() {
+      const draft = buildDraft();
+      if (!draft.domain || !draft.target_addr) {
+        modalInst.setStatus('请完善访问域名和上游目标地址', '');
+        return;
+      }
+      const seq = ++validateSeq;
+      modalInst.setStatus('正在预检端口与规则冲突...', '');
+      const res = await MG.post('proxy_validate', { draft });
+      if (seq !== validateSeq) return;
+      if (!res) return;
+
+      const payload = (res.data && typeof res.data === 'object' && Array.isArray(res.data.issues)) ? res.data : res;
+      const issues = MG.list(payload.issues);
+      const errs = issues.filter(i => i.severity === 'error' || i.level === 'error');
+      const warns = issues.filter(i => i.severity !== 'error' && i.level !== 'error');
+
+      if (errs.length) {
+        modalInst.setStatus('✕ 预检发现冲突：' + errs[0].message, 'err');
+      } else if (warns.length) {
+        modalInst.setStatus('⚠ 预检提醒：' + warns[0].message, 'warn');
+      } else if (payload.ok === false || res.success === false) {
+        modalInst.setStatus('✕ ' + (payload.message || res.message || '配置存在冲突'), 'err');
+      } else {
+        modalInst.setStatus('✓ 冲突预检通过，可以保存', 'ok');
+      }
+    }
+
+    const debouncedValidate = MG.debounce(runValidate, 450);
+
+    async function ensureExtraConfLoaded() {
+      if (extraConfLoaded || !extraConfSourceId) return;
+      extraConfLoaded = true;
+      const ta = modalInst.q('#f-extra-conf');
+      ta.placeholder = '正在加载已保存的自定义片段...';
+      const res = await MG.get('proxy_extra_get', { id: extraConfSourceId });
+      if (res && res.success !== false) {
+        ta.value = String(res.content || res.extra_conf || '');
+        if (isClone && ta.value) extraConfDirty = true;
+      }
+      ta.placeholder = '# 例如：\nproxy_hide_header X-Powered-By;\nexpires 7d;';
+    }
+
+    async function handleSave(inst, btn) {
+      inst.clearTabErrors();
+      const draft = buildDraft();
+
+      if (!draft.domain) {
+        inst.focusError('basic', currentDomainSource === 'ddns' ? '#f-sub-prefix' : '#f-custom-domain');
+        inst.setStatus('请填写完整的访问域名', 'err');
+        return;
+      }
+      if (!draft.listen_port || draft.listen_port < 1 || draft.listen_port > 65535) {
+        inst.focusError('basic', '#f-listen-port');
+        inst.setStatus('请输入有效的监听端口 (1-65535)', 'err');
+        return;
+      }
+      if (!draft.target_addr) {
+        inst.focusError('basic', '#f-target-addr');
+        inst.setStatus('请填写上游目标地址', 'err');
+        return;
+      }
+      if (!draft.target_port || draft.target_port < 1 || draft.target_port > 65535) {
+        inst.focusError('basic', '#f-target-port');
+        inst.setStatus('请输入有效的上游端口 (1-65535)', 'err');
+        return;
+      }
+      if (draft.access_mode === 'geo' && !draft.access_regions.length) {
+        inst.setTab('access');
+        inst.setTabError('access', true);
+        inst.setStatus('自定义省级地区模式下请至少选择一个允许地区', 'err');
+        return;
+      }
+      const authUserInput = inst.q('#f-auth-user').value.trim();
+      const authPassInput = inst.q('#f-auth-pass').value;
+      if ((authUserInput && !authPassInput) || (!authUserInput && authPassInput)) {
+        inst.focusError('access', authUserInput ? '#f-auth-pass' : '#f-auth-user');
+        inst.setStatus('新增或更新基础认证账号时，用户名和密码需同时填写', 'err');
+        return;
+      }
+
+      btn.disabled = true;
+      inst.setStatus('正在保存配置并执行 nginx -t 校验重载...', '');
+      const res = await MG.post('proxy_save', draft);
+      btn.disabled = false;
+
+      if (!res || res.success === false) {
+        const msg = (res && res.message) || '保存代理规则失败';
+        inst.setStatus('✕ ' + msg, 'err');
+        MG.toast('err', msg);
+        return;
+      }
+
+      const warns = MG.list(res.warnings);
+      inst.close();
+      if (warns.length) {
+        MG.toast('warn', `已保存，但有 ${warns.length} 条提醒：${warns[0]}`);
+      } else {
+        MG.toast('ok', res.message || (isNew ? '代理规则已创建并生效' : '代理规则已保存并生效'));
+      }
+      await loadProxyList(true);
+    }
+
+    /* --- Bind All Modal Form Events --- */
+
+    // Domain source segmented switch
+    modalInst.qa('#f-domain-src-seg .mg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        currentDomainSource = btn.getAttribute('data-dsrc');
+        modalInst.qa('#f-domain-src-seg .mg-seg-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+        modalInst.q('#f-ddns-box').hidden = currentDomainSource !== 'ddns';
+        modalInst.q('#f-custom-domain-box').hidden = currentDomainSource !== 'custom';
+        updateWildcardUi();
+        updatePreviewStrip();
+        debouncedCertMatch();
+        debouncedValidate();
+      });
+    });
+
+    modalInst.q('#f-ddns-ref').addEventListener('change', () => {
+      updateWildcardUi();
+      updatePreviewStrip();
+      debouncedCertMatch();
+      debouncedValidate();
+    });
+
+    modalInst.q('#f-sub-prefix').addEventListener('input', () => {
+      updateWildcardUi();
+      updatePreviewStrip();
+      debouncedCertMatch();
+      debouncedValidate();
+    });
+
+    modalInst.q('#f-custom-domain').addEventListener('input', () => {
+      updatePreviewStrip();
+      debouncedCertMatch();
+      debouncedValidate();
+    });
+
+    modalInst.q('#f-aliases').addEventListener('input', debouncedValidate);
+
+    // Listen port & quick chips
+    const lportInput = modalInst.q('#f-listen-port');
+    modalInst.qa('[data-lport]').forEach(chip => {
+      chip.addEventListener('click', () => {
+        const val = chip.getAttribute('data-lport');
+        lportInput.value = val;
+        modalInst.qa('[data-lport]').forEach(c => c.classList.toggle('is-active', c === chip));
+        updatePreviewStrip();
+        debouncedValidate();
+      });
+    });
+    lportInput.addEventListener('input', () => {
+      const val = lportInput.value.trim();
+      modalInst.qa('[data-lport]').forEach(c => c.classList.toggle('is-active', c.getAttribute('data-lport') === val));
+      updatePreviewStrip();
+      debouncedValidate();
+    });
+
+    // Upstream target scheme / addr / port / probe
+    const schemeSel = modalInst.q('#f-target-scheme');
+    schemeSel.addEventListener('change', () => {
+      const tls = schemeSel.value === 'https' || schemeSel.value === 'grpcs';
+      modalInst.q('#f-ssl-upstream-verify-wrap').hidden = !tls;
+      modalInst.q('#f-ssl-upstream-sni-wrap').hidden = !tls;
+      updatePreviewStrip();
+    });
+    modalInst.q('#f-target-addr').addEventListener('input', () => {
+      updatePreviewStrip();
+      debouncedValidate();
+    });
+    modalInst.q('#f-target-port').addEventListener('input', () => {
+      updatePreviewStrip();
+      debouncedValidate();
+    });
+
+    modalInst.q('#f-probe-btn').addEventListener('click', async () => {
+      const btn = modalInst.q('#f-probe-btn');
+      const resEl = modalInst.q('#f-probe-result');
+      const addr = modalInst.q('#f-target-addr').value.trim();
+      const port = toInt(modalInst.q('#f-target-port').value, 0);
+      const scheme = schemeSel.value || 'http';
+      const verify = (scheme === 'https' || scheme === 'grpcs') ? (modalInst.q('#f-ignore-ssl').checked ? 0 : 1) : 0;
+
+      if (!addr || !port) {
+        resEl.innerHTML = '<span class="mg-warn">请先填写上游主机地址和端口</span>';
+        return;
+      }
+      btn.disabled = true;
+      resEl.innerHTML = '<span class="mg-spin" style="width:11px;height:11px"></span> 正在探测上游连通性...';
+      const r = await MG.post('proxy_probe', { scheme, addr, port, ssl_verify: verify });
+      btn.disabled = false;
+      const ok = !!(r && (r.ok === true || (r.success === true && r.ok !== false)));
+      const ms = toInt(r && r.latency_ms, 0);
+      resEl.innerHTML = ok
+        ? `<span class="mg-ok">✓ 连通正常 · 延迟 ${ms}ms（${MG.esc((r && r.message) || '可达')}）</span>`
+        : `<span class="mg-err">✕ 连接失败：${MG.esc((r && r.message) || '请检查地址、端口及防火墙')}</span>`;
+    });
+
+    // Presets
+    modalInst.qa('[data-preset]').forEach(chip => {
+      chip.addEventListener('click', () => {
+        const key = chip.getAttribute('data-preset');
+        const preset = PRESETS[key];
+        if (!preset) return;
+        currentPreset = key;
+        modalInst.qa('[data-preset]').forEach(c => c.classList.toggle('is-active', c === chip));
+        const p = preset.patch;
+        if (p.target_scheme && schemeSel.value !== 'grpcs') {
+          schemeSel.value = p.target_scheme;
+          schemeSel.dispatchEvent(new Event('change'));
+        }
+        if (p.http2 !== undefined) modalInst.q('#f-http2').checked = !!p.http2;
+        if (p.websocket !== undefined) modalInst.q('#f-ws').checked = !!p.websocket;
+        if (p.max_body_size !== undefined) modalInst.q('#f-max-body').value = p.max_body_size;
+        if (p.connect_timeout !== undefined) modalInst.q('#f-cto').value = p.connect_timeout;
+        if (p.read_timeout !== undefined) modalInst.q('#f-rto').value = p.read_timeout;
+        if (p.send_timeout !== undefined) modalInst.q('#f-sto').value = p.send_timeout;
+        if (p.buffering !== undefined) modalInst.q('#f-buf').checked = !!p.buffering;
+        if (p.request_buffering !== undefined) modalInst.q('#f-req-buf').value = p.request_buffering;
+        updatePreviewStrip();
+        MG.toast('ok', `已套用「${preset.label}」推荐参数（可在高级选项中微调）`);
+      });
+    });
+
+    // Tab 2: SSL & Certs
+    modalInst.q('#f-ssl').addEventListener('change', e => {
+      modalInst.q('#f-ssl-options').hidden = !e.target.checked;
+      updatePreviewStrip();
+      if (e.target.checked) triggerCertMatch();
+      else applyHstsStagingLock(false);
+      debouncedValidate();
+    });
+
+    modalInst.qa('#f-cert-mode-seg .mg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        currentCertMode = btn.getAttribute('data-cmode');
+        modalInst.qa('#f-cert-mode-seg .mg-seg-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+        modalInst.q('#f-manual-cert-wrap').hidden = currentCertMode !== 'manual';
+        triggerCertMatch();
+        debouncedValidate();
+      });
+    });
+
+    modalInst.q('#f-cert-id').addEventListener('change', () => {
+      triggerCertMatch();
+      debouncedValidate();
+    });
+
+    modalInst.qa('#f-redirect-seg .mg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        currentHttpRedirect = btn.getAttribute('data-redir');
+        modalInst.qa('#f-redirect-seg .mg-seg-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+        debouncedValidate();
+      });
+    });
+
+    modalInst.qa('#f-hsts-seg .mg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        currentHsts = btn.getAttribute('data-hsts');
+        modalInst.qa('#f-hsts-seg .mg-seg-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+      });
+    });
+
+    // Tab 3: Access & Auth
+    siteRegionPicker = MG.renderRegionPicker(modalInst.q('#f-site-region-picker'), {
+      selected: base.access_regions,
+      autoDetectClient: true,
+      collapsible: false
+    });
+
+    modalInst.qa('#f-access-seg .mg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        currentAccessMode = btn.getAttribute('data-amode');
+        modalInst.qa('#f-access-seg .mg-seg-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+        modalInst.q('#f-site-region-wrap').hidden = currentAccessMode !== 'geo';
+      });
+    });
+
+    modalInst.q('#f-auth-enabled').addEventListener('change', e => {
+      modalInst.q('#f-auth-box').hidden = !e.target.checked;
+    });
+
+    modalInst.qa('#f-landns-seg .mg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        currentLanDns = btn.getAttribute('data-landns');
+        modalInst.qa('#f-landns-seg .mg-seg-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+      });
+    });
+
+    // Tab 4: Body chips, Locations, Headers, Extra Conf
+    modalInst.qa('[data-body-chip]').forEach(chip => {
+      chip.addEventListener('click', () => {
+        modalInst.q('#f-max-body').value = chip.getAttribute('data-body-chip');
+      });
+    });
+
+    modalInst.q('#f-add-loc').addEventListener('click', () => addLocationRow(null));
+    modalInst.q('#f-add-req-hdr').addEventListener('click', () => addHeaderRow('#f-req-hdr-list', null));
+    modalInst.q('#f-add-resp-hdr').addEventListener('click', () => addHeaderRow('#f-resp-hdr-list', null));
+
+    modalInst.q('#f-extra-enabled').addEventListener('change', e => {
+      modalInst.q('#f-extra-box').hidden = !e.target.checked;
+      if (e.target.checked) ensureExtraConfLoaded();
+    });
+    modalInst.q('#f-extra-conf').addEventListener('input', () => {
+      extraConfDirty = true;
+    });
+
+    // Hydrate sub-lists & initial dynamic states
+    base.locations.forEach(l => addLocationRow(l));
+    base.custom_req_header.forEach(h => addHeaderRow('#f-req-hdr-list', splitHeaderLine(h)));
+    base.custom_resp_header.forEach(h => addHeaderRow('#f-resp-hdr-list', splitHeaderLine(h)));
+    ensureSublistPlaceholders();
+    renderAuthUsers();
+    updateWildcardUi();
+    updatePreviewStrip();
+    if (base.ssl && resolveDomain()) triggerCertMatch();
+    if (extraConfSourceId && base.extra_conf_enabled) ensureExtraConfLoaded();
+  }
+
+  /* ============== Reload Action ============== */
+
+  async function handleReload(btn) {
+    btn.disabled = true;
+    const orig = btn.textContent;
+    btn.textContent = '重载中...';
+    let res = await MG.post('proxy_reload', {});
+    if (res && res._status === 404) {
+      res = await MG.post('proxy_global_save', state.global);
+    }
+    btn.disabled = false;
+    btn.textContent = orig;
+    if (!res || res.success === false) {
+      MG.toast('err', (res && res.message) || 'Nginx 重载失败');
+    } else {
+      MG.toast('ok', res.message || 'Nginx 配置已重载');
+    }
+    await loadProxyList(true);
+  }
+
+  /* ============== Top-Level Event Wiring & Startup ============== */
+
+  function applyInitialQuery() {
+    try {
+      const sp = new URLSearchParams(window.location.search || '');
+      const q = sp.get('q');
+      const filter = sp.get('filter');
+      const editId = sp.get('edit');
+      const action = sp.get('action');
+      const domain = sp.get('domain');
+
+      if (q) {
+        state.search = q;
+        const searchEl = document.getElementById('mg-proxy-search');
+        if (searchEl) searchEl.value = q;
+      }
+      if (filter && ['all', 'enabled', 'disabled', 'error'].includes(filter)) {
+        state.filter = filter;
+      }
+      if (q || filter) renderAll();
+
+      if (editId) {
+        const target = state.sites.find(s => s.id === editId);
+        if (target) openSiteModal(target, false);
+      } else if (action === 'add') {
+        const pre = domain ? { domain_source: 'custom', domain } : null;
+        openSiteModal(pre, !!pre);
+      }
+    } catch (e) { /* ignore malformed URL */ }
+  }
+
+  function bindGlobalEvents() {
+    document.getElementById('mg-btn-add').addEventListener('click', () => openSiteModal(null, false));
+    document.getElementById('mg-btn-global').addEventListener('click', openGlobalModal);
+    document.getElementById('mg-btn-preview').addEventListener('click', () => openPreviewModal(null));
+    document.getElementById('mg-btn-reload').addEventListener('click', e => handleReload(e.currentTarget));
+
+    const searchInput = document.getElementById('mg-proxy-search');
+    const onSearch = MG.debounce(() => {
+      state.search = searchInput.value;
+      renderAll();
+    }, 150);
+    searchInput.addEventListener('input', onSearch);
+
+    document.querySelectorAll('#mg-proxy-pills .mg-pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.filter = btn.getAttribute('data-filter');
+        renderAll();
+      });
+    });
+
+    document.querySelectorAll('#mg-proxy-view-switch .mg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.viewMode = btn.getAttribute('data-view');
+        renderAll();
+      });
+    });
+
+    document.getElementById('mg-bulk-clear').addEventListener('click', () => {
+      state.selectedIds.clear();
+      renderAll();
+    });
+
+    document.querySelectorAll('[data-bulk]').forEach(btn => {
+      btn.addEventListener('click', () => handleBulkAction(btn.getAttribute('data-bulk')));
+    });
+
+    document.addEventListener('click', e => {
+      if (state.activeDropdown && !state.activeDropdown.contains(e.target)) {
+        closeDropdown();
+      }
+    });
+    window.addEventListener('resize', closeDropdown);
+    window.addEventListener('scroll', closeDropdown, true);
+  }
+
+  bindGlobalEvents();
+  loadProxyList(false).then(applyInitialQuery);
+})();
+</script>
+<%+footer%>

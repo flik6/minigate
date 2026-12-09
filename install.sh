@@ -84,16 +84,28 @@ remove_legacy_geofence() {
 }
 remove_legacy_geofence
 
-mkdir -p /usr/lib/minigate
+mkdir -p /usr/lib/minigate /usr/lib/minigate/providers
 mkdir -p /etc/minigate/acme /etc/minigate/certs /etc/minigate/nginx/sites /etc/minigate/nginx/streams /etc/minigate/login-guard
 rm -f /usr/lib/minigate/after_commit.sh /usr/lib/minigate/geofence.sh
-cp "$D"/root/usr/lib/minigate/*.sh /usr/lib/minigate/; chmod +x /usr/lib/minigate/*.sh
+cp "$D"/root/usr/lib/minigate/*.sh /usr/lib/minigate/
+chmod +x /usr/lib/minigate/*.sh
+if [ -d "$D/root/usr/lib/minigate/providers" ]; then
+    for f in "$D"/root/usr/lib/minigate/providers/*.sh; do
+        [ -f "$f" ] && cp "$f" /usr/lib/minigate/providers/
+    done
+    chmod +x /usr/lib/minigate/providers/*.sh 2>/dev/null || true
+fi
 cp -R "$D"/root/usr/lib/minigate/geo /usr/lib/minigate/
 cp "$D"/root/etc/init.d/minigate /etc/init.d/; chmod +x /etc/init.d/minigate
 # 登录防护的封禁集合和规则随防火墙每次重载自动加载
 mkdir -p /usr/share/nftables.d/table-pre /usr/share/nftables.d/chain-pre/input
 cp "$D"/root/usr/share/nftables.d/table-pre/20-minigate-login-guard.nft /usr/share/nftables.d/table-pre/
 cp "$D"/root/usr/share/nftables.d/chain-pre/input/20-minigate-login-guard.nft /usr/share/nftables.d/chain-pre/input/
+# sysupgrade 升级保留配置与证书目录
+if [ -f "$D/root/lib/upgrade/keep.d/minigate" ]; then
+    mkdir -p /lib/upgrade/keep.d
+    cp "$D/root/lib/upgrade/keep.d/minigate" /lib/upgrade/keep.d/minigate
+fi
 
 # 配置：保留旧的，但确保有 login_guard 区段
 if [ -f /etc/config/minigate ]; then
@@ -105,6 +117,10 @@ config login_guard 'login_guard'
 	option threshold '3'
 	option window '600'
 	option bantime '43200'
+	option ssh_enabled '1'
+	option luci_enabled '1'
+	option notify_enabled '0'
+	option recidive_enabled '0'
 EOF
 else
     cp "$D"/root/etc/config/minigate /etc/config/
@@ -146,12 +162,33 @@ for opt in status last_domain last_issue cert_expiry last_error; do
 done
 uci -q commit minigate 2>/dev/null || true
 
+# 强制收紧敏感配置与证书目录权限
+[ -f /etc/config/minigate ] && chmod 600 /etc/config/minigate
+for d in /etc/minigate /etc/minigate/certs /etc/minigate/acme; do
+    [ -d "$d" ] && chmod 700 "$d"
+done
+
+# 执行幂等配置迁移（若存在）
+[ -x /usr/lib/minigate/migrate.sh ] && /bin/sh /usr/lib/minigate/migrate.sh || true
+
 mkdir -p /usr/lib/lua/luci/controller
 mkdir -p /usr/lib/lua/luci/model/cbi/minigate
 mkdir -p /usr/lib/lua/luci/view/minigate
 cp "$D"/luasrc/controller/minigate.lua /usr/lib/lua/luci/controller/
-cp "$D"/luasrc/model/cbi/minigate/*.lua /usr/lib/lua/luci/model/cbi/minigate/
-cp "$D"/luasrc/view/minigate/*.htm /usr/lib/lua/luci/view/minigate/
+if [ -d "$D/luasrc/model/cbi/minigate" ]; then
+    for f in "$D"/luasrc/model/cbi/minigate/*.lua; do
+        [ -f "$f" ] && cp "$f" /usr/lib/lua/luci/model/cbi/minigate/
+    done
+fi
+if [ -d "$D/luasrc/view/minigate" ]; then
+    for f in "$D"/luasrc/view/minigate/*.htm; do
+        [ -f "$f" ] && cp "$f" /usr/lib/lua/luci/view/minigate/
+    done
+fi
+if [ -d "$D/root/www/luci-static/resources/minigate" ]; then
+    mkdir -p /www/luci-static/resources/minigate
+    cp -R "$D"/root/www/luci-static/resources/minigate/. /www/luci-static/resources/minigate/
+fi
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null
 /etc/init.d/minigate enable 2>/dev/null
 /etc/init.d/minigate start 9>&- 2>/dev/null || true

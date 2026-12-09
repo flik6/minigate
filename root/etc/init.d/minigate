@@ -6,6 +6,8 @@ USE_PROCD=1
 PROG_DIR="${MINIGATE_LIB_DIR:-/usr/lib/minigate}"
 PROXY="$PROG_DIR/proxy.sh"
 LOGIN_GUARD="$PROG_DIR/login_guard.sh"
+MIGRATE="$PROG_DIR/migrate.sh"
+CONFIG_FILE="${MINIGATE_CONFIG_FILE:-/etc/config/minigate}"
 NGINX_CONF="${MINIGATE_NGINX_CONF:-/etc/minigate/nginx/minigate.conf}"
 STATE_DIR="${MINIGATE_STATE_DIR:-/var/run/minigate}"
 CRON_FILE="${MINIGATE_CRON_FILE:-/etc/crontabs/root}"
@@ -63,6 +65,8 @@ run_background() {
 
 start_service() {
     mkdir -p "$STATE_DIR"
+    [ -x "$MIGRATE" ] && /bin/sh "$MIGRATE" >/dev/null 2>&1 || true
+    [ -f "$CONFIG_FILE" ] && chmod 600 "$CONFIG_FILE" 2>/dev/null || true
 
     # 登录防护可独立启用，与 MiniGate 主开关无关；配置摘要变化时 procd 自动重启它
     if [ "$(uci -q get minigate.login_guard.enabled)" = "1" ]; then
@@ -92,8 +96,8 @@ start_service() {
     fi
 
     update_cron 1
-    config_digest "global proxy proxy_wildcard subproxy" > "$STATE_DIR/digest.proxy"
-    config_digest "ddns" > "$STATE_DIR/digest.ddns"
+    config_digest "global proxy proxy_location" > "$STATE_DIR/digest.proxy"
+    config_digest "provider ddns" > "$STATE_DIR/digest.ddns"
     [ "$MG_RELOADING" = "1" ] || run_background /bin/sh "$PROG_DIR/ddns.sh" force
 }
 
