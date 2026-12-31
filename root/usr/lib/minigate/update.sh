@@ -156,6 +156,7 @@ backup_program() {
     for path in \
         etc/init.d/minigate \
         etc/config/minigate \
+        etc/hotplug.d/iface/99-minigate-ddns \
         usr/lib/minigate \
         usr/lib/lua/luci/controller/minigate.lua \
         usr/lib/lua/luci/model/cbi/minigate \
@@ -174,11 +175,28 @@ backup_program() {
     mv -f "${output}.new" "$output"
 }
 
+precompress_static_assets() {
+    local dir="/www/luci-static/resources/minigate"
+    local f
+    command -v gzip >/dev/null 2>&1 || return 0
+    [ -d "$dir" ] || return 0
+    for f in minigate.css minigate.js; do
+        if [ -f "${dir}/${f}" ]; then
+            if gzip -9 -c "${dir}/${f}" > "${dir}/${f}.gz" 2>/dev/null; then
+                chmod 644 "${dir}/${f}.gz" 2>/dev/null || true
+            else
+                rm -f "${dir}/${f}.gz"
+            fi
+        fi
+    done
+}
+
 restore_program() {
     local backup="$1"
 
     /etc/init.d/minigate stop >> "$RUN_LOG" 2>&1 || true
     rm -f /etc/init.d/minigate \
+        /etc/hotplug.d/iface/99-minigate-ddns \
         /usr/lib/lua/luci/controller/minigate.lua \
         /lib/upgrade/keep.d/minigate
     rm -rf /usr/lib/minigate \
@@ -187,6 +205,7 @@ restore_program() {
         /www/luci-static/resources/minigate
     tar -xzf "$backup" -C / >> "$RUN_LOG" 2>&1 || return 1
     chmod +x /etc/init.d/minigate /usr/lib/minigate/*.sh /usr/lib/minigate/providers/*.sh 2>/dev/null || true
+    [ -f /etc/hotplug.d/iface/99-minigate-ddns ] && chmod +x /etc/hotplug.d/iface/99-minigate-ddns 2>/dev/null || true
     [ -f /etc/config/minigate ] && chmod 600 /etc/config/minigate 2>/dev/null || true
     rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null || true
     /etc/init.d/minigate start >> "$RUN_LOG" 2>&1 9>&- || true
@@ -311,6 +330,16 @@ run_apply_locked() {
         fi
         rm -rf "$work_dir"
         return 1
+    fi
+
+    if [ -f "${work_dir}/source/root/etc/hotplug.d/iface/99-minigate-ddns" ]; then
+        mkdir -p /etc/hotplug.d/iface
+        cp "${work_dir}/source/root/etc/hotplug.d/iface/99-minigate-ddns" /etc/hotplug.d/iface/99-minigate-ddns >> "$RUN_LOG" 2>&1 || true
+        chmod +x /etc/hotplug.d/iface/99-minigate-ddns 2>/dev/null || true
+    fi
+    precompress_static_assets
+    if [ -d /etc/minigate/acme/data/dnsapi ] && [ -f /usr/lib/minigate/acme.sh ]; then
+        /bin/sh /usr/lib/minigate/acme.sh prune >/dev/null 2>&1 || true
     fi
 
     write_state "restarting" 90 "$LATEST_VERSION" true true true "正在验证并重启服务"

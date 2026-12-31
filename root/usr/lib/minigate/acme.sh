@@ -296,6 +296,33 @@ acme_is_installed() {
     [ -x "$ACME_BIN" ] && [ -d "${ACME_HOME}/dnsapi" ]
 }
 
+# 精简未使用的 dnsapi/dns_*.sh（Flash 空间从 ~2.7MB 降至 ~0.5MB），不删除其他非 dns_*.sh 文件或目录
+do_prune() {
+    local quiet_if_clean="${1:-0}"
+    local dnsapi_dir="${ACME_HOME}/dnsapi"
+    local f base removed=0 kept=0
+    [ -d "$dnsapi_dir" ] || {
+        [ "$quiet_if_clean" = "1" ] || log "dnsapi 目录不存在，跳过精简: ${dnsapi_dir}"
+        return 0
+    }
+    for f in "$dnsapi_dir"/dns_*.sh; do
+        [ -f "$f" ] || [ -L "$f" ] || continue
+        base="${f##*/}"
+        case "$base" in
+            dns_cf.sh|dns_ali.sh|dns_tencent.sh|dns_dp.sh|dns_duckdns.sh|dns_huaweicloud.sh|dns_porkbun.sh|dns_myapi.sh)
+                kept=$((kept + 1))
+                ;;
+            *)
+                rm -f "$f" && removed=$((removed + 1))
+                ;;
+        esac
+    done
+    if [ "$removed" -gt 0 ] || [ "$quiet_if_clean" != "1" ]; then
+        log "已精简 acme.sh dnsapi：保留 ${kept} 个，移除 ${removed} 个未使用插件"
+    fi
+    return 0
+}
+
 do_install() {
     if acme_is_installed; then
         log "acme.sh 已安装"
@@ -319,6 +346,7 @@ do_install() {
     rm -rf "$work"
     trim_acme_log
     if acme_is_installed; then
+        [ "${MINIGATE_KEEP_ALL_DNSAPI:-0}" = "1" ] || do_prune
         mkdir -p "${ACME_CA_BASE}/letsencrypt"
         "$ACME_BIN" --home "$ACME_HOME" --config-home "${ACME_CA_BASE}/letsencrypt" --set-default-ca --server letsencrypt >> "$LOGFILE" 2>&1 || true
         log "安装成功"
@@ -831,7 +859,13 @@ fi
 case "${1:-issue}" in
     install)
         lock_acme
-        do_install
+        if do_install; then
+            [ "${MINIGATE_KEEP_ALL_DNSAPI:-0}" = "1" ] || do_prune 1
+        fi
+        ;;
+    prune)
+        lock_acme
+        do_prune
         ;;
     issue)
         lock_acme
@@ -859,7 +893,7 @@ case "${1:-issue}" in
         do_refresh_cache
         ;;
     *)
-        echo "用法: $0 {install|issue <cert_id> [--force]|renew|import <cert_id> <cert_file> <key_file>|delete <cert_id>|inspect <cert_id|file>|refresh_cache}" >&2
+        echo "用法: $0 {install|prune|issue <cert_id> [--force]|renew|import <cert_id> <cert_file> <key_file>|delete <cert_id>|inspect <cert_id|file>|refresh_cache}" >&2
         exit 2
         ;;
 esac

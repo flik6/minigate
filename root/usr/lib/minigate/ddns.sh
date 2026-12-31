@@ -624,9 +624,89 @@ cf_update() {
     fi
 }
 
+# === 单次 uci show 缓存（减少单次运行中数十次 uci -q get fork；极简单测 mock 下自动回退 uci get） ===
+UCI_CACHE_RAW=""
+UCI_CACHE_LOADED=0
+UCI_CACHE_HAS_OPTS=0
+
+uci_cache_load() {
+    [ "$UCI_CACHE_LOADED" = "1" ] && return 0
+    UCI_CACHE_LOADED=1
+    UCI_CACHE_RAW=$(uci -q -X show minigate 2>/dev/null || true)
+    if printf '%s\n' "$UCI_CACHE_RAW" | grep -q '^minigate\.[^.=][^.=]*\.[^.=][^.=]*='; then
+        UCI_CACHE_HAS_OPTS=1
+    else
+        UCI_CACHE_HAS_OPTS=0
+    fi
+}
+
+ddns_uci_get() {
+    local sec="$1" opt="$2"
+    if [ "$UCI_CACHE_HAS_OPTS" = "1" ]; then
+        printf '%s\n' "$UCI_CACHE_RAW" | awk -v key="minigate.${sec}.${opt}=" -v sq="'" '
+            function unquote(v,   pat, pos, out) {
+                if (length(v) >= 2 && substr(v, 1, 1) == sq && substr(v, length(v), 1) == sq) {
+                    v = substr(v, 2, length(v) - 2)
+                    pat = sq "\\" sq sq
+                    out = ""
+                    while ((pos = index(v, pat)) > 0) {
+                        out = out substr(v, 1, pos - 1) sq
+                        v = substr(v, pos + 4)
+                    }
+                    v = out v
+                }
+                return v
+            }
+            index($0, key) == 1 {
+                print unquote(substr($0, length(key) + 1))
+                exit 0
+            }
+        '
+    else
+        uci -q get "minigate.${sec}.${opt}"
+    fi
+}
+
+# 从已缓存的 uci show 输出中一次 awk 提取整节配置为安全单引号赋值（0 次 uci fork）
+ddns_cache_section_assigns() {
+    local sec="$1"
+    printf '%s\n' "$UCI_CACHE_RAW" | awk -v prefix="minigate.${sec}." -v sq="'" '
+        function unquote(v,   pat, pos, out) {
+            if (length(v) >= 2 && substr(v, 1, 1) == sq && substr(v, length(v), 1) == sq) {
+                v = substr(v, 2, length(v) - 2)
+                pat = sq "\\" sq sq
+                out = ""
+                while ((pos = index(v, pat)) > 0) {
+                    out = out substr(v, 1, pos - 1) sq
+                    v = substr(v, pos + 4)
+                }
+                v = out v
+            }
+            return v
+        }
+        function sq_escape(s,   out, i, c) {
+            out = ""
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                out = out (c == sq ? sq "\\" sq sq : c)
+            }
+            return out
+        }
+        index($0, prefix) == 1 {
+            rest = substr($0, length(prefix) + 1)
+            eq = index(rest, "=")
+            if (eq <= 1) next
+            k = substr(rest, 1, eq - 1)
+            if (k !~ /^[a-zA-Z0-9_]+$/) next
+            v = unquote(substr(rest, eq + 1))
+            printf "_u_%s=%s%s%s\n", k, sq, sq_escape(v), sq
+        }
+    '
+}
+
 ddns_interval() {
     local interval
-    interval=$(uci -q get "minigate.${1}.check_interval")
+    interval=$(ddns_uci_get "$1" "check_interval")
     case "$interval" in ''|*[!0-9]*) interval=300 ;; esac
     [ "$interval" -ge 300 ] 2>/dev/null || interval=300
     echo "$interval"
@@ -684,59 +764,164 @@ ddns_dispatch_upsert() {
 
 update_one() {
     local sec="$1" force="$2"
-    local enabled
-    enabled=$(uci -q get "minigate.${sec}.enabled")
-    [ "$enabled" = "1" ] || return 0
-    date +%s > "${CACHE_DIR}/minigate_ddns_${sec}.checked"
+    uci_cache_load
 
-    local domain prov_id legacy_zone legacy_token record_type ip_version
-    local ip4_source ip4_iface ip4_url ip6_source ip6_iface ip6_url ip6_lan_iface ip6_suffix
-    local static_val ttl interval allow_priv cleanup cf_proxied dns_line notify_en
+    local enabled="" domain="" prov_id="" legacy_zone="" legacy_token="" record_type="" ip_version=""
+    local ip_source_legacy="" ip4_source="" ip4_iface="" ip4_url=""
+    local ip6_source="" ip6_iface="" ip6_url="" ip6_lan_iface="" ip6_suffix=""
+    local static_val="" ttl="" interval="" allow_priv="" cleanup="" cf_proxied="" dns_line="" notify_en=""
 
-    domain=$(uci -q get "minigate.${sec}.domain")
-    prov_id=$(uci -q get "minigate.${sec}.provider")
-    legacy_zone=$(uci -q get "minigate.${sec}.cf_zone_id")
-    legacy_token=$(uci -q get "minigate.${sec}.cf_api_token")
+    if [ "$UCI_CACHE_HAS_OPTS" = "1" ]; then
+        local _u_enabled="" _u_domain="" _u_provider="" _u_cf_zone_id="" _u_cf_api_token=""
+        local _u_record_type="" _u_ip_version="" _u_ip_source=""
+        local _u_ip4_source="" _u_ip4_interface="" _u_interface="" _u_ip4_url="" _u_ip_url=""
+        local _u_ip6_source="" _u_ip6_interface="" _u_interface6="" _u_ip6_url="" _u_ip_url6=""
+        local _u_ip6_lan_iface="" _u_ip6_suffix=""
+        local _u_value="" _u_ttl="" _u_check_interval="" _u_allow_private_ip=""
+        local _u_cleanup_duplicates="" _u_cf_proxied="" _u_dns_line="" _u_notify_enabled=""
+        eval "$(ddns_cache_section_assigns "$sec")"
 
-    record_type=$(uci -q get "minigate.${sec}.record_type")
-    if [ -z "$record_type" ]; then
-        ip_version=$(uci -q get "minigate.${sec}.ip_version")
-        case "${ip_version:-ipv4}" in
-            ipv6) record_type="aaaa" ;;
-            dual) record_type="dual" ;;
-            *)    record_type="a" ;;
-        esac
+        enabled="$_u_enabled"
+        [ "$enabled" = "1" ] || return 0
+        date +%s > "${CACHE_DIR}/minigate_ddns_${sec}.checked"
+
+        domain="$_u_domain"
+        prov_id="$_u_provider"
+        legacy_zone="$_u_cf_zone_id"
+        legacy_token="$_u_cf_api_token"
+        record_type="$_u_record_type"
+        if [ -z "$record_type" ]; then
+            ip_version="$_u_ip_version"
+            case "${ip_version:-ipv4}" in
+                ipv6) record_type="aaaa" ;;
+                dual) record_type="dual" ;;
+                *)    record_type="a" ;;
+            esac
+        fi
+        record_type=$(printf '%s' "$record_type" | tr 'A-Z' 'a-z')
+
+        ip4_source="${_u_ip4_source:-$_u_ip_source}"; ip4_source="${ip4_source:-url}"
+        ip4_iface="${_u_ip4_interface:-$_u_interface}"; ip4_iface="${ip4_iface:-wan}"
+        ip4_url="${_u_ip4_url:-$_u_ip_url}"
+
+        ip6_source="${_u_ip6_source:-$_u_ip_source}"; ip6_source="${ip6_source:-interface}"
+        ip6_iface="${_u_ip6_interface:-$_u_interface6}"; ip6_iface="${ip6_iface:-wan6}"
+        ip6_url="${_u_ip6_url:-$_u_ip_url6}"
+        ip6_lan_iface="${_u_ip6_lan_iface:-lan}"
+        ip6_suffix="$_u_ip6_suffix"
+
+        static_val="$_u_value"
+        ttl="${_u_ttl:-120}"
+        interval="$_u_check_interval"
+        case "$interval" in ''|*[!0-9]*) interval=300 ;; esac
+        [ "$interval" -ge 300 ] 2>/dev/null || interval=300
+        allow_priv="${_u_allow_private_ip:-0}"
+        cleanup="${_u_cleanup_duplicates:-1}"
+        cf_proxied="${_u_cf_proxied:-0}"
+        dns_line="$_u_dns_line"
+        notify_en="${_u_notify_enabled:-1}"
+    else
+        enabled=$(uci -q get "minigate.${sec}.enabled")
+        [ "$enabled" = "1" ] || return 0
+        date +%s > "${CACHE_DIR}/minigate_ddns_${sec}.checked"
+
+        domain=$(uci -q get "minigate.${sec}.domain")
+        prov_id=$(uci -q get "minigate.${sec}.provider")
+        if [ -z "$prov_id" ]; then
+            legacy_zone=$(uci -q get "minigate.${sec}.cf_zone_id")
+            legacy_token=$(uci -q get "minigate.${sec}.cf_api_token")
+        fi
+
+        record_type=$(uci -q get "minigate.${sec}.record_type")
+        if [ -z "$record_type" ]; then
+            ip_version=$(uci -q get "minigate.${sec}.ip_version")
+            case "${ip_version:-ipv4}" in
+                ipv6) record_type="aaaa" ;;
+                dual) record_type="dual" ;;
+                *)    record_type="a" ;;
+            esac
+        fi
+        record_type=$(printf '%s' "$record_type" | tr 'A-Z' 'a-z')
+
+        if [ "$record_type" = "a" ] || [ "$record_type" = "dual" ]; then
+            ip4_source=$(uci -q get "minigate.${sec}.ip4_source")
+            if [ -z "$ip4_source" ]; then
+                ip_source_legacy=$(uci -q get "minigate.${sec}.ip_source")
+                ip4_source="$ip_source_legacy"
+            fi
+            ip4_source="${ip4_source:-url}"
+            case "$ip4_source" in
+                url)
+                    ip4_url=$(uci -q get "minigate.${sec}.ip4_url")
+                    [ -n "$ip4_url" ] || ip4_url=$(uci -q get "minigate.${sec}.ip_url")
+                    ;;
+                static)
+                    static_val=$(uci -q get "minigate.${sec}.value")
+                    ;;
+                *)
+                    ip4_iface=$(uci -q get "minigate.${sec}.ip4_interface")
+                    [ -n "$ip4_iface" ] || ip4_iface=$(uci -q get "minigate.${sec}.interface")
+                    ip4_iface="${ip4_iface:-wan}"
+                    ;;
+            esac
+        fi
+
+        if [ "$record_type" = "aaaa" ] || [ "$record_type" = "dual" ]; then
+            ip6_source=$(uci -q get "minigate.${sec}.ip6_source")
+            if [ -z "$ip6_source" ]; then
+                [ -n "$ip_source_legacy" ] || ip_source_legacy=$(uci -q get "minigate.${sec}.ip_source")
+                ip6_source="$ip_source_legacy"
+            fi
+            ip6_source="${ip6_source:-interface}"
+            case "$ip6_source" in
+                url)
+                    ip6_url=$(uci -q get "minigate.${sec}.ip6_url")
+                    [ -n "$ip6_url" ] || ip6_url=$(uci -q get "minigate.${sec}.ip_url6")
+                    ;;
+                lan_suffix)
+                    ip6_lan_iface=$(uci -q get "minigate.${sec}.ip6_lan_iface"); ip6_lan_iface="${ip6_lan_iface:-lan}"
+                    ip6_suffix=$(uci -q get "minigate.${sec}.ip6_suffix")
+                    ;;
+                static)
+                    [ -n "$static_val" ] || static_val=$(uci -q get "minigate.${sec}.value")
+                    ;;
+                *)
+                    ip6_iface=$(uci -q get "minigate.${sec}.ip6_interface")
+                    [ -n "$ip6_iface" ] || ip6_iface=$(uci -q get "minigate.${sec}.interface6")
+                    ip6_iface="${ip6_iface:-wan6}"
+                    ;;
+            esac
+        fi
+
+        if [ "$record_type" = "cname" ] || [ "$record_type" = "txt" ]; then
+            static_val=$(uci -q get "minigate.${sec}.value")
+            if [ "$record_type" = "txt" ]; then
+                case "$static_val" in
+                    *'#{ip4}'*)
+                        ip4_url=$(uci -q get "minigate.${sec}.ip4_url")
+                        [ -n "$ip4_url" ] || ip4_url=$(uci -q get "minigate.${sec}.ip_url")
+                        ;;
+                esac
+                case "$static_val" in
+                    *'#{ip6}'*)
+                        ip6_iface=$(uci -q get "minigate.${sec}.ip6_interface")
+                        [ -n "$ip6_iface" ] || ip6_iface=$(uci -q get "minigate.${sec}.interface6")
+                        ip6_iface="${ip6_iface:-wan6}"
+                        ip6_url=$(uci -q get "minigate.${sec}.ip6_url")
+                        [ -n "$ip6_url" ] || ip6_url=$(uci -q get "minigate.${sec}.ip_url6")
+                        ;;
+                esac
+            fi
+        fi
+
+        ttl=$(uci -q get "minigate.${sec}.ttl"); ttl="${ttl:-120}"
+        interval=$(ddns_interval "$sec")
+        allow_priv=$(uci -q get "minigate.${sec}.allow_private_ip"); allow_priv="${allow_priv:-0}"
+        cleanup=$(uci -q get "minigate.${sec}.cleanup_duplicates"); cleanup="${cleanup:-1}"
+        cf_proxied=$(uci -q get "minigate.${sec}.cf_proxied"); cf_proxied="${cf_proxied:-0}"
+        dns_line=$(uci -q get "minigate.${sec}.dns_line")
+        notify_en=$(uci -q get "minigate.${sec}.notify_enabled"); notify_en="${notify_en:-1}"
     fi
-    record_type=$(printf '%s' "$record_type" | tr 'A-Z' 'a-z')
-
-    ip4_source=$(uci -q get "minigate.${sec}.ip4_source")
-    [ -n "$ip4_source" ] || ip4_source=$(uci -q get "minigate.${sec}.ip_source")
-    ip4_source="${ip4_source:-url}"
-    ip4_iface=$(uci -q get "minigate.${sec}.ip4_interface")
-    [ -n "$ip4_iface" ] || ip4_iface=$(uci -q get "minigate.${sec}.interface")
-    ip4_iface="${ip4_iface:-wan}"
-    ip4_url=$(uci -q get "minigate.${sec}.ip4_url")
-    [ -n "$ip4_url" ] || ip4_url=$(uci -q get "minigate.${sec}.ip_url")
-
-    ip6_source=$(uci -q get "minigate.${sec}.ip6_source")
-    [ -n "$ip6_source" ] || ip6_source=$(uci -q get "minigate.${sec}.ip_source")
-    ip6_source="${ip6_source:-interface}"
-    ip6_iface=$(uci -q get "minigate.${sec}.ip6_interface")
-    [ -n "$ip6_iface" ] || ip6_iface=$(uci -q get "minigate.${sec}.interface6")
-    ip6_iface="${ip6_iface:-wan6}"
-    ip6_url=$(uci -q get "minigate.${sec}.ip6_url")
-    [ -n "$ip6_url" ] || ip6_url=$(uci -q get "minigate.${sec}.ip_url6")
-    ip6_lan_iface=$(uci -q get "minigate.${sec}.ip6_lan_iface"); ip6_lan_iface="${ip6_lan_iface:-lan}"
-    ip6_suffix=$(uci -q get "minigate.${sec}.ip6_suffix")
-
-    static_val=$(uci -q get "minigate.${sec}.value")
-    ttl=$(uci -q get "minigate.${sec}.ttl"); ttl="${ttl:-120}"
-    interval=$(ddns_interval "$sec")
-    allow_priv=$(uci -q get "minigate.${sec}.allow_private_ip"); allow_priv="${allow_priv:-0}"
-    cleanup=$(uci -q get "minigate.${sec}.cleanup_duplicates"); cleanup="${cleanup:-1}"
-    cf_proxied=$(uci -q get "minigate.${sec}.cf_proxied"); cf_proxied="${cf_proxied:-0}"
-    dns_line=$(uci -q get "minigate.${sec}.dns_line")
-    notify_en=$(uci -q get "minigate.${sec}.notify_enabled"); notify_en="${notify_en:-1}"
 
     local state_file prev_fail
     state_file="${STATE_DIR}/$(state_key "$sec").state"
@@ -752,7 +937,7 @@ update_one() {
     # 检查服务商是否启用
     if [ -n "$prov_id" ]; then
         local prov_en
-        prov_en=$(uci -q get "minigate.${prov_id}.enabled")
+        prov_en=$(ddns_uci_get "$prov_id" "enabled")
         if [ -n "$prov_en" ] && [ "$prov_en" != "1" ]; then
             log "$domain: 关联服务商 ${prov_id} 已停用，跳过"
             write_state "$sec" stopped "关联服务商已停用" "" "" "$(date '+%Y-%m-%d %H:%M:%S')" "" "0" "$domain"
@@ -1021,35 +1206,91 @@ cmd_probe() {
 }
 
 main() {
-    local gen
+    local gen force=0 sections enabled_secs="" due="" sec c=0
+    [ "${1:-}" = "force" ] && force=1
+
     gen=$(uci -q get minigate.global.enabled)
     if [ "$gen" != "1" ]; then
-        log "全局未启用，跳过 DDNS"
         return 0
     fi
 
-    local force=0; [ "$1" = "force" ] && force=1
+    uci_cache_load
+    if [ -n "$UCI_CACHE_RAW" ]; then
+        sections=$(printf '%s\n' "$UCI_CACHE_RAW" | awk -F'[.=]' '$1 == "minigate" && $3 == "ddns" && NF == 3 { print $2 }')
+    else
+        sections=""
+    fi
+    # 无 DDNS 记录时在获取锁前静默快速退出
+    [ -n "$sections" ] || return 0
+
+    if [ "$UCI_CACHE_HAS_OPTS" = "1" ]; then
+        enabled_secs=$(printf '%s\n' "$UCI_CACHE_RAW" | awk -v sq="'" '
+            function unq(v,   pat, pos, out) {
+                if (length(v) >= 2 && substr(v, 1, 1) == sq && substr(v, length(v), 1) == sq) {
+                    v = substr(v, 2, length(v) - 2)
+                    pat = sq "\\" sq sq
+                    out = ""
+                    while ((pos = index(v, pat)) > 0) {
+                        out = out substr(v, 1, pos - 1) sq
+                        v = substr(v, pos + 4)
+                    }
+                    v = out v
+                }
+                return v
+            }
+            {
+                eq = index($0, "=")
+                if (eq <= 1) next
+                lhs = substr($0, 1, eq - 1)
+                val = unq(substr($0, eq + 1))
+                n = split(lhs, p, ".")
+                if (p[1] != "minigate") next
+                if (n == 2 && val == "ddns") {
+                    order[++cnt] = p[2]
+                    is_ddns[p[2]] = 1
+                } else if (n == 3 && p[3] == "enabled") {
+                    en[p[2]] = val
+                }
+            }
+            END {
+                for (i = 1; i <= cnt; i++) {
+                    s = order[i]
+                    if (is_ddns[s] && en[s] == "1") print s
+                }
+            }
+        ')
+    else
+        for sec in $sections; do
+            [ "$(uci -q get "minigate.${sec}.enabled")" = "1" ] && enabled_secs="$enabled_secs $sec"
+        done
+    fi
+    # 全部 DDNS 记录均已禁用时在获取锁前静默快速退出
+    [ -n "$enabled_secs" ] || return 0
+
     if [ "$force" = "1" ]; then
         lock_ddns wait
     elif ! lock_ddns; then
         log "上一轮同步仍在运行，跳过本次定时检查"
         return 0
     fi
+
     # 与 LuCI 手动同步使用相同的节名，两条路径共享同一份 IP 缓存
-    local sections due="" sec
-    sections=$(uci -q -X show minigate | grep '=ddns$' | cut -d. -f2 | cut -d= -f1)
-    for sec in $sections; do
-        [ "$(uci -q get "minigate.${sec}.enabled")" = "1" ] || continue
-        if [ "$force" = "1" ] || ddns_due "$sec"; then due="$due $sec"; fi
+    for sec in $enabled_secs; do
+        if [ "$force" = "1" ] || [ "${MINIGATE_DDNS_HOTPLUG:-0}" = "1" ] || ddns_due "$sec"; then
+            due="$due $sec"
+        fi
     done
     # 定时检查没有到期记录时静默退出，不写日志、不提交配置
-    [ -n "$sections" ] && [ -z "$due" ] && return 0
+    [ -z "$due" ] && return 0
+
     log "--- 开始同步 ---"
-    local c=0
-    for sec in $due; do update_one "$sec" "$force"; c=$((c + 1)); done
-    [ "$c" = "0" ] && log "无 DDNS 记录"
+    for sec in $due; do
+        update_one "$sec" "$force"
+        c=$((c + 1))
+    done
     log "--- 同步完成 ($c 条) ---"
-    trim_log
+    trim_log || true
+    return 0
 }
 
 if [ "${MINIGATE_DDNS_LIBRARY_ONLY:-0}" = "1" ]; then

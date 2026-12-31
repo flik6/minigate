@@ -30,6 +30,24 @@ ACME_SCRIPT="${MINIGATE_ACME_SCRIPT:-/usr/lib/minigate/acme.sh}"
 # 每次生成使用独立临时目录记录端口、默认站点、去重 geo 集合和通配符设置，结束后删除
 GEN_TMP=""
 SITE_INDEX=0
+GEN_UCI_DUMP=""
+GEN_LOC_LOADED=0
+GEN_LOC_SECS=""
+
+# 单次生成期间批量缓存 minigate.global 常用项，避免站点循环反复 fork uci
+GLOBAL_CACHE_LOADED=0
+GLOBAL_ENABLED=""
+GLOBAL_IPV6_LISTEN="0"
+GLOBAL_HTTP_REDIRECT="0"
+GLOBAL_ACCESS_ENABLED="0"
+GLOBAL_ACCESS_REGIONS=""
+GLOBAL_ACCESS_WHITELIST=""
+GLOBAL_LAN_DNS="0"
+GLOBAL_LAN_IP=""
+GLOBAL_LAN_IP6=""
+GLOBAL_DEFAULT_MAX_BODY=""
+GLOBAL_DEFAULT_READ_TIMEOUT=""
+GLOBAL_WORKER_PROCESSES=""
 
 # 当前站点渲染上下文（由 add_site 填充；直接调用 write_server 时回退默认值）
 SITE_SEC=""
@@ -236,10 +254,9 @@ normalize_timeout() {
     return 1
 }
 
-# 解析 uci list：兼容 OpenWrt 单引号空格分隔（'a b' 'c'）与测试桩换行/空格输出
-uci_get_list() {
-    local raw
-    raw=$(uci -q get "$1" 2>/dev/null) || return 0
+# 解析 uci list 原始文本：兼容 OpenWrt 单引号空格分隔（'a b' 'c'）与测试桩换行/空格输出
+parse_uci_list() {
+    local raw="$1"
     [ -n "$raw" ] || return 0
     printf '%s\n' "$raw" | awk '
         {
@@ -277,9 +294,42 @@ uci_get_list() {
     '
 }
 
+uci_tokens_from_raw() {
+    [ -n "$1" ] || return 0
+    parse_uci_list "$1" | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+}
+
+uci_get_list() {
+    local raw
+    raw=$(uci -q get "$1" 2>/dev/null) || return 0
+    parse_uci_list "$raw"
+}
+
 # 读取 UCI 列表为以空格分隔的纯 token（用于 IP、域名、地区码）
 uci_get_tokens() {
     uci_get_list "$1" | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+}
+
+# 一次性导出 UCI 快照供单次生成复用，避免各循环重复 fork uci
+prepare_uci_dump() {
+    [ -n "${GEN_TMP:-}" ] || return 0
+    GEN_UCI_DUMP="${GEN_TMP}/uci.dump"
+    uci -q show minigate 2>/dev/null > "$GEN_UCI_DUMP" || : > "$GEN_UCI_DUMP"
+    GEN_LOC_SECS=$(grep '=proxy_location$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
+    GEN_LOC_LOADED=1
+}
+
+clear_uci_dump() {
+    GEN_UCI_DUMP=""
+    GEN_LOC_LOADED=0
+    GEN_LOC_SECS=""
+}
+
+# 按字面量前缀从 uci.dump 提取单个 section 的所有项到临时文件（兼容 @proxy[0] 等匿名段）
+extract_section_dump() {
+    local sec="$1" out="$2"
+    [ -n "${GEN_UCI_DUMP:-}" ] && [ -f "$GEN_UCI_DUMP" ] || return 1
+    awk -v pfx="minigate.${sec}." 'index($0, pfx) == 1' "$GEN_UCI_DUMP" > "$out"
 }
 
 # 若存在未迁移的 v1 配置且迁移脚本可执行，先执行幂等迁移（避免在持锁后递归调用）
@@ -299,23 +349,134 @@ maybe_migrate() {
     return 0
 }
 
-# === 全局配置读取 ===
+# === 全局配置读取与批量缓存 ===
+
+reset_global_cache() {
+    GLOBAL_CACHE_LOADED=0
+    GLOBAL_ENABLED=""
+    GLOBAL_IPV6_LISTEN="0"
+    GLOBAL_HTTP_REDIRECT="0"
+    GLOBAL_ACCESS_ENABLED="0"
+    GLOBAL_ACCESS_REGIONS=""
+    GLOBAL_ACCESS_WHITELIST=""
+    GLOBAL_LAN_DNS="0"
+    GLOBAL_LAN_IP=""
+    GLOBAL_LAN_IP6=""
+    GLOBAL_DEFAULT_MAX_BODY=""
+    GLOBAL_DEFAULT_READ_TIMEOUT=""
+    GLOBAL_WORKER_PROCESSES=""
+}
+
+load_global_cache() {
+    local has_show=0 raw="" line rest key val
+    reset_global_cache
+
+    if [ -n "${GEN_UCI_DUMP:-}" ] && [ -f "$GEN_UCI_DUMP" ]; then
+        if grep -q '^minigate\.global' "$GEN_UCI_DUMP" 2>/dev/null; then
+            has_show=1
+            raw=$(grep '^minigate\.global\.' "$GEN_UCI_DUMP" 2>/dev/null || true)
+        fi
+    else
+        raw=$(uci -q show minigate.global 2>/dev/null || true)
+        case "$raw" in
+            *minigate.global*) has_show=1 ;;
+        esac
+    fi
+
+    if [ "$has_show" = "1" ]; then
+        if [ -n "$raw" ]; then
+            while IFS= read -r line; do
+                case "$line" in
+                    minigate.global.*=*)
+                        rest="${line#minigate.global.}"
+                        key="${rest%%=*}"
+                        val="${rest#*=}"
+                        case "$key" in
+                            access_regions)
+                                GLOBAL_ACCESS_REGIONS=$(uci_tokens_from_raw "$val")
+                                continue
+                                ;;
+                            access_whitelist)
+                                GLOBAL_ACCESS_WHITELIST=$(uci_tokens_from_raw "$val")
+                                continue
+                                ;;
+                        esac
+                        case "$val" in
+                            *"'\''"*)
+                                val=$(uci -q get "minigate.global.${key}" 2>/dev/null || true)
+                                ;;
+                            \'*\')
+                                val="${val#\'}"
+                                val="${val%\'}"
+                                ;;
+                        esac
+                        case "$key" in
+                            enabled) GLOBAL_ENABLED="$val" ;;
+                            ipv6_listen) GLOBAL_IPV6_LISTEN="${val:-0}" ;;
+                            http_redirect) GLOBAL_HTTP_REDIRECT="${val:-0}" ;;
+                            access_enabled) GLOBAL_ACCESS_ENABLED="${val:-0}" ;;
+                            lan_dns) GLOBAL_LAN_DNS="${val:-0}" ;;
+                            lan_ip) GLOBAL_LAN_IP="$val" ;;
+                            lan_ip6) GLOBAL_LAN_IP6="$val" ;;
+                            default_max_body_size) GLOBAL_DEFAULT_MAX_BODY="$val" ;;
+                            default_read_timeout) GLOBAL_DEFAULT_READ_TIMEOUT="$val" ;;
+                            worker_processes) GLOBAL_WORKER_PROCESSES="$val" ;;
+                        esac
+                        ;;
+                esac
+            done <<EOF
+$raw
+EOF
+        fi
+    else
+        # 兼容仅桩化 uci get 而未实现 uci show 的测试环境
+        GLOBAL_ENABLED=$(uci -q get minigate.global.enabled 2>/dev/null || true)
+        GLOBAL_IPV6_LISTEN=$(uci -q get minigate.global.ipv6_listen 2>/dev/null || true)
+        GLOBAL_IPV6_LISTEN="${GLOBAL_IPV6_LISTEN:-0}"
+        GLOBAL_HTTP_REDIRECT=$(uci -q get minigate.global.http_redirect 2>/dev/null || true)
+        GLOBAL_HTTP_REDIRECT="${GLOBAL_HTTP_REDIRECT:-0}"
+        GLOBAL_ACCESS_ENABLED=$(uci -q get minigate.global.access_enabled 2>/dev/null || true)
+        GLOBAL_ACCESS_ENABLED="${GLOBAL_ACCESS_ENABLED:-0}"
+        GLOBAL_ACCESS_REGIONS=$(uci_get_tokens minigate.global.access_regions)
+        GLOBAL_ACCESS_WHITELIST=$(uci_get_tokens minigate.global.access_whitelist)
+        GLOBAL_LAN_DNS=$(uci -q get minigate.global.lan_dns 2>/dev/null || true)
+        GLOBAL_LAN_DNS="${GLOBAL_LAN_DNS:-0}"
+        GLOBAL_LAN_IP=$(uci -q get minigate.global.lan_ip 2>/dev/null || true)
+        GLOBAL_LAN_IP6=$(uci -q get minigate.global.lan_ip6 2>/dev/null || true)
+        GLOBAL_DEFAULT_MAX_BODY=$(uci -q get minigate.global.default_max_body_size 2>/dev/null || true)
+        GLOBAL_DEFAULT_READ_TIMEOUT=$(uci -q get minigate.global.default_read_timeout 2>/dev/null || true)
+        GLOBAL_WORKER_PROCESSES=$(uci -q get minigate.global.worker_processes 2>/dev/null || true)
+    fi
+    GLOBAL_CACHE_LOADED=1
+}
 
 get_ipv6_listen() {
     local v6
+    if [ "${GLOBAL_CACHE_LOADED:-0}" = "1" ]; then
+        echo "${GLOBAL_IPV6_LISTEN:-0}"
+        return 0
+    fi
     v6=$(uci -q get minigate.global.ipv6_listen 2>/dev/null)
     echo "${v6:-0}"
 }
 
 get_http_redirect() {
     local enabled
+    if [ "${GLOBAL_CACHE_LOADED:-0}" = "1" ]; then
+        echo "${GLOBAL_HTTP_REDIRECT:-0}"
+        return 0
+    fi
     enabled=$(uci -q get minigate.global.http_redirect 2>/dev/null)
     echo "${enabled:-0}"
 }
 
 get_default_max_body() {
     local v
-    v=$(uci -q get minigate.global.default_max_body_size 2>/dev/null)
+    if [ "${GLOBAL_CACHE_LOADED:-0}" = "1" ]; then
+        v="$GLOBAL_DEFAULT_MAX_BODY"
+    else
+        v=$(uci -q get minigate.global.default_max_body_size 2>/dev/null)
+    fi
     if [ -n "$v" ] && is_valid_size "$v"; then
         echo "$v"
     else
@@ -325,12 +486,29 @@ get_default_max_body() {
 
 get_default_read_timeout() {
     local v norm
-    v=$(uci -q get minigate.global.default_read_timeout 2>/dev/null)
+    if [ "${GLOBAL_CACHE_LOADED:-0}" = "1" ]; then
+        v="$GLOBAL_DEFAULT_READ_TIMEOUT"
+    else
+        v=$(uci -q get minigate.global.default_read_timeout 2>/dev/null)
+    fi
     if norm=$(normalize_timeout "$v" 2>/dev/null); then
         echo "$norm"
     else
         echo "300s"
     fi
+}
+
+get_worker_processes() {
+    local v
+    if [ "${GLOBAL_CACHE_LOADED:-0}" = "1" ]; then
+        v="$GLOBAL_WORKER_PROCESSES"
+    else
+        v=$(uci -q get minigate.global.worker_processes 2>/dev/null)
+    fi
+    case "$v" in
+        auto|[1-8]) echo "$v" ;;
+        *) echo "1" ;;
+    esac
 }
 
 # === 证书缓存与真实 SAN（RFC 6125）匹配 ===
@@ -569,7 +747,15 @@ check_h2() {
 # === 访问控制（全局 + 站点级去重 Geo + IP 黑白名单） ===
 
 write_lan_ipv6_access() {
-    local status address mask i=0
+    local cache_file="" status address mask i=0
+    if [ -n "${GEN_TMP:-}" ]; then
+        cache_file="${GEN_TMP}/lan_ipv6_access"
+        if [ -f "$cache_file" ]; then
+            cat "$cache_file"
+            return 0
+        fi
+        : > "$cache_file"
+    fi
     status=$(ubus call network.interface.lan status 2>/dev/null)
     [ -n "$status" ] || return 0
     # LAN 获得的全球 IPv6 前缀也属于内网；只接受 LAN 接口实际分配的子网。
@@ -581,13 +767,23 @@ write_lan_ipv6_access() {
         case "$address" in *[!0-9a-fA-F:]*|[!23]*) continue ;; esac
         case "$mask" in ''|*[!0-9]*) continue ;; esac
         [ "$mask" -ge 48 ] && [ "$mask" -le 128 ] || continue
-        echo "        ${address}/${mask} 1;"
+        if [ -n "$cache_file" ]; then
+            echo "        ${address}/${mask} 1;" >> "$cache_file"
+        else
+            echo "        ${address}/${mask} 1;"
+        fi
     done
+    [ -n "$cache_file" ] && cat "$cache_file"
 }
 
 write_global_whitelist_entries() {
-    local ip
-    for ip in $(uci_get_tokens minigate.global.access_whitelist); do
+    local ip list
+    if [ "${GLOBAL_CACHE_LOADED:-0}" = "1" ]; then
+        list="$GLOBAL_ACCESS_WHITELIST"
+    else
+        list=$(uci_get_tokens minigate.global.access_whitelist)
+    fi
+    for ip in $list; do
         if is_valid_cidr_or_ip "$ip"; then
             echo "        ${ip} 1;"
         else
@@ -630,10 +826,18 @@ write_geo_region_includes() {
 
 # 同端口分流已由本机 stream 写入 PROXY protocol；不读取访客传来的转发头。
 write_geo_access() {
-    [ "$(uci -q get minigate.global.access_enabled 2>/dev/null)" = "1" ] || return 0
+    local acc_en regions
+    if [ "${GLOBAL_CACHE_LOADED:-0}" = "1" ]; then
+        acc_en="$GLOBAL_ACCESS_ENABLED"
+        regions="$GLOBAL_ACCESS_REGIONS"
+    else
+        acc_en=$(uci -q get minigate.global.access_enabled 2>/dev/null)
+        regions=$(uci -q get minigate.global.access_regions 2>/dev/null)
+    fi
+    [ "$acc_en" = "1" ] || return 0
     echo '    geo $minigate_client_addr $minigate_geo_allowed {'
     write_geo_private_base
-    write_geo_region_includes "$(uci -q get minigate.global.access_regions 2>/dev/null)"
+    write_geo_region_includes "$regions"
     echo "    }"
 }
 
@@ -710,14 +914,26 @@ write_extra_geo_blocks() {
 }
 
 write_geo_guard() {
-    [ "$(uci -q get minigate.global.access_enabled 2>/dev/null)" = "1" ] || return 0
+    local acc_en
+    if [ "${GLOBAL_CACHE_LOADED:-0}" = "1" ]; then
+        acc_en="$GLOBAL_ACCESS_ENABLED"
+    else
+        acc_en=$(uci -q get minigate.global.access_enabled 2>/dev/null)
+    fi
+    [ "$acc_en" = "1" ] || return 0
     echo '    if ($minigate_geo_allowed = 0) { return 444; }' >> "$1"
 }
 
 write_site_access_guard() {
     local conf="$1" gvar="$SITE_GEO_VAR" avar="$SITE_ALLOW_VAR" dvar="$SITE_DENY_VAR"
     if [ -z "$gvar" ] && [ "$SITE_ACCESS_MODE" = "inherit" ]; then
-        if [ "$(uci -q get minigate.global.access_enabled 2>/dev/null)" = "1" ]; then
+        local acc_en
+        if [ "${GLOBAL_CACHE_LOADED:-0}" = "1" ]; then
+            acc_en="$GLOBAL_ACCESS_ENABLED"
+        else
+            acc_en=$(uci -q get minigate.global.access_enabled 2>/dev/null)
+        fi
+        if [ "$acc_en" = "1" ]; then
             gvar="minigate_geo_allowed"
         fi
     fi
@@ -736,7 +952,7 @@ write_site_access_guard() {
 # === 主配置生成 ===
 
 generate_main_conf() {
-    local use_stream=0 default_body
+    local use_stream=0 default_body worker_procs
     mkdir -p "$(dirname "$NGINX_CONF")" "$SITES_DIR" "$STREAMS_DIR" "$SOCKET_DIR"
 
     # 修复单站点 308 跳转开关 bug：只要存在 stream 配置文件，无论全局 http_redirect 为何都加载 stream {}
@@ -749,11 +965,12 @@ generate_main_conf() {
     fi
 
     default_body=$(get_default_max_body)
+    worker_procs=$(get_worker_processes)
 
     : > "$NGINX_CONF"
     [ "$use_stream" = "1" ] && echo "load_module ${STREAM_MODULE};" >> "$NGINX_CONF"
     cat >> "$NGINX_CONF" <<EOF
-worker_processes auto;
+worker_processes ${worker_procs};
 pid ${PID_FILE};
 error_log ${NGINX_ERROR_LOG} warn;
 events { worker_connections 512; }
@@ -772,11 +989,21 @@ EOF
     cat >> "$NGINX_CONF" <<EOF
     default_type application/octet-stream;
     server_names_hash_bucket_size 64;
-    sendfile on; keepalive_timeout 65; client_max_body_size ${default_body};
-    gzip on; gzip_types text/plain text/css application/json application/javascript text/xml;
+    sendfile on;
+    keepalive_timeout 30s;
+    keepalive_requests 200;
+    client_max_body_size ${default_body};
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_comp_level 4;
+    gzip_types text/plain text/css text/xml application/json application/javascript application/xml+rss image/svg+xml;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers off;
-    ssl_session_cache shared:SSL:10m;
+    ssl_session_cache shared:SSL:2m;
+    ssl_session_timeout 10m;
+    ssl_session_tickets off;
+    ssl_buffer_size 4k;
 EOF
     cat >> "$NGINX_CONF" <<'EOF'
     map $proxy_protocol_addr $minigate_client_addr {
@@ -1060,14 +1287,70 @@ write_proxy_locations() {
     [ -n "$parent_sec" ] || return 0
 
     local loc_secs lsec lparent len ltype lpath lscheme ltaddr ltport ltpath lverify lsni lws op
-    loc_secs=$(uci -q show minigate 2>/dev/null | grep '=proxy_location$' | cut -d. -f2 | cut -d= -f1)
+    if [ "${GEN_LOC_LOADED:-0}" = "1" ]; then
+        loc_secs="$GEN_LOC_SECS"
+    else
+        loc_secs=$(uci -q show minigate 2>/dev/null | grep '=proxy_location$' | cut -d. -f2 | cut -d= -f1)
+    fi
+    [ -n "$loc_secs" ] || return 0
+
     for lsec in $loc_secs; do
-        lparent=$(uci -q get "minigate.${lsec}.proxy" 2>/dev/null)
-        [ "$lparent" = "$parent_sec" ] || continue
-        len=$(uci -q get "minigate.${lsec}.enabled" 2>/dev/null)
-        [ "${len:-1}" = "1" ] || continue
-        ltype=$(uci -q get "minigate.${lsec}.match_type" 2>/dev/null); ltype="${ltype:-prefix}"
-        lpath=$(uci -q get "minigate.${lsec}.path" 2>/dev/null)
+        lparent="" len="" ltype="" lpath="" lscheme="" ltaddr="" ltport="" ltpath="" lverify="" lsni="" lws=""
+        if [ -n "${GEN_TMP:-}" ] && [ -n "${GEN_UCI_DUMP:-}" ] && [ -f "$GEN_UCI_DUMP" ]; then
+            local loc_file="${GEN_TMP}/loc.tmp" line rest key val pfx="minigate.${lsec}."
+            extract_section_dump "$lsec" "$loc_file"
+            while IFS= read -r line; do
+                rest="${line#"$pfx"}"
+                [ "$rest" != "$line" ] || continue
+                key="${rest%%=*}"
+                val="${rest#*=}"
+                case "$val" in
+                    *"'\''"*)
+                        val=$(uci -q get "minigate.${lsec}.${key}" 2>/dev/null || true)
+                        ;;
+                    \'*\')
+                        val="${val#\'}"
+                        val="${val%\'}"
+                        ;;
+                esac
+                case "$key" in
+                    proxy) lparent="$val" ;;
+                    enabled) len="$val" ;;
+                    match_type) ltype="$val" ;;
+                    path) lpath="$val" ;;
+                    target_scheme) lscheme="$val" ;;
+                    target_addr) ltaddr="$val" ;;
+                    target_port) ltport="$val" ;;
+                    target_path) ltpath="$val" ;;
+                    target_ssl_verify) lverify="$val" ;;
+                    target_sni) lsni="$val" ;;
+                    websocket) lws="$val" ;;
+                esac
+            done < "$loc_file"
+            [ "$lparent" = "$parent_sec" ] || continue
+            [ "${len:-1}" = "1" ] || continue
+            ltype="${ltype:-prefix}"
+            lscheme="${lscheme:-$default_scheme}"
+            ltaddr="${ltaddr:-$default_taddr}"
+            ltport="${ltport:-$default_tport}"
+            lverify="${lverify:-$default_ssl_verify}"
+            lsni="${lsni:-$default_sni}"
+            lws="${lws:-$default_ws}"
+        else
+            lparent=$(uci -q get "minigate.${lsec}.proxy" 2>/dev/null)
+            [ "$lparent" = "$parent_sec" ] || continue
+            len=$(uci -q get "minigate.${lsec}.enabled" 2>/dev/null)
+            [ "${len:-1}" = "1" ] || continue
+            ltype=$(uci -q get "minigate.${lsec}.match_type" 2>/dev/null); ltype="${ltype:-prefix}"
+            lpath=$(uci -q get "minigate.${lsec}.path" 2>/dev/null)
+            lscheme=$(uci -q get "minigate.${lsec}.target_scheme" 2>/dev/null); lscheme="${lscheme:-$default_scheme}"
+            ltaddr=$(uci -q get "minigate.${lsec}.target_addr" 2>/dev/null); ltaddr="${ltaddr:-$default_taddr}"
+            ltport=$(uci -q get "minigate.${lsec}.target_port" 2>/dev/null); ltport="${ltport:-$default_tport}"
+            ltpath=$(uci -q get "minigate.${lsec}.target_path" 2>/dev/null)
+            lverify=$(uci -q get "minigate.${lsec}.target_ssl_verify" 2>/dev/null); lverify="${lverify:-$default_ssl_verify}"
+            lsni=$(uci -q get "minigate.${lsec}.target_sni" 2>/dev/null); lsni="${lsni:-$default_sni}"
+            lws=$(uci -q get "minigate.${lsec}.websocket" 2>/dev/null); lws="${lws:-$default_ws}"
+        fi
         [ -n "$lpath" ] || continue
         if printf '%s' "$lpath" | grep -Eq '[;\{\}[:space:]"'"'"']'; then
             warn "跳过路径路由 ${lsec}：路径含非法字符"
@@ -1084,13 +1367,6 @@ write_proxy_locations() {
                 fi
                 ;;
         esac
-        lscheme=$(uci -q get "minigate.${lsec}.target_scheme" 2>/dev/null); lscheme="${lscheme:-$default_scheme}"
-        ltaddr=$(uci -q get "minigate.${lsec}.target_addr" 2>/dev/null); ltaddr="${ltaddr:-$default_taddr}"
-        ltport=$(uci -q get "minigate.${lsec}.target_port" 2>/dev/null); ltport="${ltport:-$default_tport}"
-        ltpath=$(uci -q get "minigate.${lsec}.target_path" 2>/dev/null)
-        lverify=$(uci -q get "minigate.${lsec}.target_ssl_verify" 2>/dev/null); lverify="${lverify:-$default_ssl_verify}"
-        lsni=$(uci -q get "minigate.${lsec}.target_sni" 2>/dev/null); lsni="${lsni:-$default_sni}"
-        lws=$(uci -q get "minigate.${lsec}.websocket" 2>/dev/null); lws="${lws:-$default_ws}"
         [ -n "$ltaddr" ] && is_valid_port "$ltport" || continue
         if [ -n "$ltpath" ] && printf '%s' "$ltpath" | grep -Eq '[;\{\}[:space:]"'"'"']'; then
             warn "路径路由 ${lsec} 的 target_path 含非法字符，已忽略重写"
@@ -1399,30 +1675,111 @@ wildcard_key() {
 
 # 读取一条 v2 config proxy 的全部字段到 SITE_* 上下文
 load_proxy_site_ctx() {
-    local sec="$1" global_redirect="$2" global_rto="$3"
+    local sec="$1" global_redirect="$2" global_rto="$3" preloaded_file="${4:-}"
     local val norm
+    local raw_aliases="" raw_scheme="" raw_ssl_verify="" raw_sni="" raw_cert_mode="" raw_cert_id=""
+    local raw_hsts="" raw_access_mode="" raw_access_regions="" raw_allow_ip="" raw_deny_ip=""
+    local raw_max_body="" raw_cto="" raw_rto="" raw_sto="" raw_buf="" raw_rbuf=""
+    local raw_auth_en="" raw_auth_realm="" raw_noindex="" raw_extra_conf="" raw_lan_dns=""
+    local raw_req_hdrs="" raw_resp_hdrs=""
+
     reset_site_ctx
     SITE_SEC="$sec"
-    SITE_ALIASES=$(uci_get_tokens "minigate.${sec}.aliases")
 
-    val=$(uci -q get "minigate.${sec}.target_scheme" 2>/dev/null)
-    case "$val" in http|https|grpc|grpcs) SITE_SCHEME="$val" ;; *) SITE_SCHEME="http" ;; esac
+    local sec_file=""
+    if [ -n "$preloaded_file" ] && [ -f "$preloaded_file" ]; then
+        sec_file="$preloaded_file"
+    elif [ -n "${GEN_TMP:-}" ] && [ -n "${GEN_UCI_DUMP:-}" ] && [ -f "$GEN_UCI_DUMP" ]; then
+        sec_file="${GEN_TMP}/sec_ctx.tmp"
+        extract_section_dump "$sec" "$sec_file"
+    fi
 
-    val=$(uci -q get "minigate.${sec}.target_ssl_verify" 2>/dev/null)
-    SITE_SSL_VERIFY="${val:-0}"
+    if [ -n "$sec_file" ]; then
+        local line rest key pfx="minigate.${sec}."
+        while IFS= read -r line; do
+            rest="${line#"$pfx"}"
+            [ "$rest" != "$line" ] || continue
+            key="${rest%%=*}"
+            val="${rest#*=}"
+            case "$key" in
+                aliases) raw_aliases="$val"; continue ;;
+                access_regions) raw_access_regions="$val"; continue ;;
+                allow_ip) raw_allow_ip="$val"; continue ;;
+                deny_ip) raw_deny_ip="$val"; continue ;;
+                custom_req_header) raw_req_hdrs="$val"; continue ;;
+                custom_resp_header) raw_resp_hdrs="$val"; continue ;;
+            esac
+            case "$val" in
+                *"'\''"*)
+                    val=$(uci -q get "minigate.${sec}.${key}" 2>/dev/null || true)
+                    ;;
+                \'*\')
+                    val="${val#\'}"
+                    val="${val%\'}"
+                    ;;
+            esac
+            case "$key" in
+                target_scheme) raw_scheme="$val" ;;
+                target_ssl_verify) raw_ssl_verify="$val" ;;
+                target_sni) raw_sni="$val" ;;
+                cert_mode) raw_cert_mode="$val" ;;
+                cert_id) raw_cert_id="$val" ;;
+                hsts) raw_hsts="$val" ;;
+                access_mode) raw_access_mode="$val" ;;
+                max_body_size) raw_max_body="$val" ;;
+                connect_timeout) raw_cto="$val" ;;
+                read_timeout) raw_rto="$val" ;;
+                send_timeout) raw_sto="$val" ;;
+                buffering) raw_buf="$val" ;;
+                request_buffering) raw_rbuf="$val" ;;
+                auth_enabled) raw_auth_en="$val" ;;
+                auth_realm) raw_auth_realm="$val" ;;
+                noindex) raw_noindex="$val" ;;
+                extra_conf_enabled) raw_extra_conf="$val" ;;
+                lan_dns) raw_lan_dns="$val" ;;
+            esac
+        done < "$sec_file"
 
-    SITE_SNI=$(uci -q get "minigate.${sec}.target_sni" 2>/dev/null)
+        [ -n "$raw_aliases" ] && SITE_ALIASES=$(uci_tokens_from_raw "$raw_aliases")
+        [ -n "$raw_req_hdrs" ] && SITE_REQ_HEADERS=$(parse_uci_list "$raw_req_hdrs")
+        [ -n "$raw_resp_hdrs" ] && SITE_RESP_HEADERS=$(parse_uci_list "$raw_resp_hdrs")
+    else
+        SITE_ALIASES=$(uci_get_tokens "minigate.${sec}.aliases")
+        raw_scheme=$(uci -q get "minigate.${sec}.target_scheme" 2>/dev/null)
+        raw_ssl_verify=$(uci -q get "minigate.${sec}.target_ssl_verify" 2>/dev/null)
+        raw_sni=$(uci -q get "minigate.${sec}.target_sni" 2>/dev/null)
+        raw_cert_mode=$(uci -q get "minigate.${sec}.cert_mode" 2>/dev/null)
+        raw_cert_id=$(uci -q get "minigate.${sec}.cert_id" 2>/dev/null)
+        raw_hsts=$(uci -q get "minigate.${sec}.hsts" 2>/dev/null)
+        raw_access_mode=$(uci -q get "minigate.${sec}.access_mode" 2>/dev/null)
+        raw_allow_ip=$(uci -q get "minigate.${sec}.allow_ip" 2>/dev/null)
+        raw_deny_ip=$(uci -q get "minigate.${sec}.deny_ip" 2>/dev/null)
+        raw_max_body=$(uci -q get "minigate.${sec}.max_body_size" 2>/dev/null)
+        raw_cto=$(uci -q get "minigate.${sec}.connect_timeout" 2>/dev/null)
+        raw_rto=$(uci -q get "minigate.${sec}.read_timeout" 2>/dev/null)
+        raw_sto=$(uci -q get "minigate.${sec}.send_timeout" 2>/dev/null)
+        raw_buf=$(uci -q get "minigate.${sec}.buffering" 2>/dev/null)
+        raw_rbuf=$(uci -q get "minigate.${sec}.request_buffering" 2>/dev/null)
+        raw_auth_en=$(uci -q get "minigate.${sec}.auth_enabled" 2>/dev/null)
+        raw_auth_realm=$(uci -q get "minigate.${sec}.auth_realm" 2>/dev/null)
+        raw_noindex=$(uci -q get "minigate.${sec}.noindex" 2>/dev/null)
+        raw_extra_conf=$(uci -q get "minigate.${sec}.extra_conf_enabled" 2>/dev/null)
+        raw_lan_dns=$(uci -q get "minigate.${sec}.lan_dns" 2>/dev/null)
+        SITE_REQ_HEADERS=$(uci_get_list "minigate.${sec}.custom_req_header")
+        SITE_RESP_HEADERS=$(uci_get_list "minigate.${sec}.custom_resp_header")
+    fi
 
-    val=$(uci -q get "minigate.${sec}.cert_mode" 2>/dev/null)
-    case "$val" in manual) SITE_CERT_MODE="manual" ;; *) SITE_CERT_MODE="auto" ;; esac
-    SITE_CERT_ID=$(uci -q get "minigate.${sec}.cert_id" 2>/dev/null)
+    case "$raw_scheme" in http|https|grpc|grpcs) SITE_SCHEME="$raw_scheme" ;; *) SITE_SCHEME="http" ;; esac
+    SITE_SSL_VERIFY="${raw_ssl_verify:-0}"
+    SITE_SNI="$raw_sni"
 
-    val=$(uci -q get "minigate.${sec}.hsts" 2>/dev/null)
-    case "$val" in 1|2) SITE_HSTS="$val" ;; *) SITE_HSTS="0" ;; esac
+    case "$raw_cert_mode" in manual) SITE_CERT_MODE="manual" ;; *) SITE_CERT_MODE="auto" ;; esac
+    SITE_CERT_ID="$raw_cert_id"
 
-    val=$(uci -q get "minigate.${sec}.access_mode" 2>/dev/null)
-    case "$val" in
-        public|lan_only|geo|inherit) SITE_ACCESS_MODE="$val" ;;
+    case "$raw_hsts" in 1|2) SITE_HSTS="$raw_hsts" ;; *) SITE_HSTS="0" ;; esac
+
+    case "$raw_access_mode" in
+        public|lan_only|geo|inherit) SITE_ACCESS_MODE="$raw_access_mode" ;;
         *) SITE_ACCESS_MODE="inherit" ;;
     esac
 
@@ -1434,54 +1791,50 @@ load_proxy_site_ctx() {
             SITE_GEO_VAR=$(register_lan_geo)
             ;;
         geo)
-            SITE_GEO_VAR=$(register_geo_set "$(uci_get_tokens "minigate.${sec}.access_regions")")
+            if [ -n "$sec_file" ]; then
+                SITE_GEO_VAR=$(register_geo_set "$(uci_tokens_from_raw "$raw_access_regions")")
+            else
+                SITE_GEO_VAR=$(register_geo_set "$(uci_get_tokens "minigate.${sec}.access_regions")")
+            fi
             ;;
         inherit)
             SITE_GEO_VAR=""
             ;;
     esac
 
-    SITE_ALLOW_VAR=$(register_ip_acl allow "$(uci_get_tokens "minigate.${sec}.allow_ip")")
-    SITE_DENY_VAR=$(register_ip_acl deny "$(uci_get_tokens "minigate.${sec}.deny_ip")")
+    if [ -n "$raw_allow_ip" ]; then
+        SITE_ALLOW_VAR=$(register_ip_acl allow "$(uci_tokens_from_raw "$raw_allow_ip")")
+    fi
+    if [ -n "$raw_deny_ip" ]; then
+        SITE_DENY_VAR=$(register_ip_acl deny "$(uci_tokens_from_raw "$raw_deny_ip")")
+    fi
 
-    val=$(uci -q get "minigate.${sec}.max_body_size" 2>/dev/null)
-    [ -n "$val" ] && is_valid_size "$val" && SITE_MAX_BODY="$val"
+    [ -n "$raw_max_body" ] && is_valid_size "$raw_max_body" && SITE_MAX_BODY="$raw_max_body"
 
-    val=$(uci -q get "minigate.${sec}.connect_timeout" 2>/dev/null)
-    if norm=$(normalize_timeout "$val" 2>/dev/null); then SITE_CONNECT_TIMEOUT="$norm"; fi
+    if [ -n "$raw_cto" ] && norm=$(normalize_timeout "$raw_cto" 2>/dev/null); then
+        SITE_CONNECT_TIMEOUT="$norm"
+    fi
 
-    val=$(uci -q get "minigate.${sec}.read_timeout" 2>/dev/null)
-    if norm=$(normalize_timeout "$val" 2>/dev/null); then
+    if [ -n "$raw_rto" ] && norm=$(normalize_timeout "$raw_rto" 2>/dev/null); then
         SITE_READ_TIMEOUT="$norm"
     else
         SITE_READ_TIMEOUT="$global_rto"
     fi
 
-    val=$(uci -q get "minigate.${sec}.send_timeout" 2>/dev/null)
-    if norm=$(normalize_timeout "$val" 2>/dev/null); then SITE_SEND_TIMEOUT="$norm"; fi
+    if [ -n "$raw_sto" ] && norm=$(normalize_timeout "$raw_sto" 2>/dev/null); then
+        SITE_SEND_TIMEOUT="$norm"
+    fi
 
-    val=$(uci -q get "minigate.${sec}.buffering" 2>/dev/null)
-    SITE_BUFFERING="${val:-0}"
+    SITE_BUFFERING="${raw_buf:-0}"
+    case "$raw_rbuf" in 0|1) SITE_REQ_BUFFERING="$raw_rbuf" ;; *) SITE_REQ_BUFFERING="" ;; esac
 
-    val=$(uci -q get "minigate.${sec}.request_buffering" 2>/dev/null)
-    case "$val" in 0|1) SITE_REQ_BUFFERING="$val" ;; *) SITE_REQ_BUFFERING="" ;; esac
+    SITE_AUTH_ENABLED="${raw_auth_en:-0}"
+    SITE_AUTH_REALM="${raw_auth_realm:-Restricted}"
 
-    val=$(uci -q get "minigate.${sec}.auth_enabled" 2>/dev/null)
-    SITE_AUTH_ENABLED="${val:-0}"
-    val=$(uci -q get "minigate.${sec}.auth_realm" 2>/dev/null)
-    SITE_AUTH_REALM="${val:-Restricted}"
+    SITE_NOINDEX="${raw_noindex:-0}"
+    SITE_EXTRA_CONF="${raw_extra_conf:-0}"
 
-    val=$(uci -q get "minigate.${sec}.noindex" 2>/dev/null)
-    SITE_NOINDEX="${val:-0}"
-
-    val=$(uci -q get "minigate.${sec}.extra_conf_enabled" 2>/dev/null)
-    SITE_EXTRA_CONF="${val:-0}"
-
-    val=$(uci -q get "minigate.${sec}.lan_dns" 2>/dev/null)
-    case "$val" in 0|1|inherit) SITE_LAN_DNS="$val" ;; *) SITE_LAN_DNS="inherit" ;; esac
-
-    SITE_REQ_HEADERS=$(uci_get_list "minigate.${sec}.custom_req_header")
-    SITE_RESP_HEADERS=$(uci_get_list "minigate.${sec}.custom_resp_header")
+    case "$raw_lan_dns" in 0|1|inherit) SITE_LAN_DNS="$raw_lan_dns" ;; *) SITE_LAN_DNS="inherit" ;; esac
 }
 
 resolve_site_redirect() {
@@ -1508,70 +1861,125 @@ write_lan_domains_list() {
 }
 
 generate_sites() {
-    local own_tmp=0
+    local own_tmp=0 own_dump=0 own_gcache=0
     if [ -z "$GEN_TMP" ]; then
         GEN_TMP=$(mktemp -d "${TMPDIR:-/tmp}/minigate-gen.XXXXXX") || return 1
         own_tmp=1
     fi
+    if [ -z "${GEN_UCI_DUMP:-}" ] || [ ! -f "$GEN_UCI_DUMP" ]; then
+        prepare_uci_dump
+        own_dump=1
+    fi
+    if [ "${GLOBAL_CACHE_LOADED:-0}" != "1" ]; then
+        load_global_cache
+        own_gcache=1
+    fi
+
     mkdir -p "$SITES_DIR" "$STREAMS_DIR" "$SOCKET_DIR"
     rm -f "$SITES_DIR"/*.conf
     rm -f "$STREAMS_DIR"/*.conf
     : > "${GEN_TMP}/lan_domains"
 
-    local h2s ipv6_listen global_redirect global_rto
+    local h2s ipv6_listen global_redirect global_rto sec_file
     h2s=$(check_h2)
     ipv6_listen=$(get_ipv6_listen)
     global_redirect=$(get_http_redirect)
     global_rto=$(get_default_read_timeout)
     SITE_INDEX=0
+    sec_file="${GEN_TMP}/sec.tmp"
 
     # === 兼容旧版通配符域名设置 (proxy_wildcard sections，仅在未迁移沙箱中存在) ===
     local wc_sections sec
-    wc_sections=$(uci -q show minigate 2>/dev/null | grep '=proxy_wildcard$' | cut -d. -f2 | cut -d= -f1)
+    wc_sections=$(grep '=proxy_wildcard$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
     for sec in $wc_sections; do
-        local enabled domain lport ssl base
-        enabled=$(uci -q get "minigate.${sec}.enabled" 2>/dev/null)
+        local enabled="" domain="" lport="" ssl="" base line rest key val pfx="minigate.${sec}."
+        extract_section_dump "$sec" "$sec_file"
+        while IFS= read -r line; do
+            rest="${line#"$pfx"}"
+            [ "$rest" != "$line" ] || continue
+            key="${rest%%=*}"
+            val="${rest#*=}"
+            case "$val" in \'*\') val="${val#\'}"; val="${val%\'}" ;; esac
+            case "$key" in
+                enabled) enabled="$val" ;;
+                domain) domain="$val" ;;
+                listen_port) lport="$val" ;;
+                ssl) ssl="$val" ;;
+            esac
+        done < "$sec_file"
         [ "$enabled" = "1" ] || continue
-        domain=$(uci -q get "minigate.${sec}.domain" 2>/dev/null)
         [ -z "$domain" ] && continue
-        lport=$(uci -q get "minigate.${sec}.listen_port" 2>/dev/null); lport="${lport:-443}"
-        ssl=$(uci -q get "minigate.${sec}.ssl" 2>/dev/null); ssl="${ssl:-0}"
-        base=$(echo "$domain" | sed 's/^\*\.//')
+        lport="${lport:-443}"
+        ssl="${ssl:-0}"
+        base="${domain#\*.}"
         echo "${lport}|${ssl}" > "${GEN_TMP}/wildcard_$(wildcard_key "$base")"
         log "通配符: $domain (端口:$lport https:$ssl ipv6:$ipv6_listen)"
     done
 
     # === 统一 v2 代理规则 (config proxy sections) ===
     local sections
-    sections=$(uci -q show minigate 2>/dev/null | grep '=proxy$' | cut -d. -f2 | cut -d= -f1)
+    sections=$(grep '=proxy$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
     for sec in $sections; do
-        local enabled domain lport taddr tport ssl site_redir h2 ws
-        enabled=$(uci -q get "minigate.${sec}.enabled" 2>/dev/null)
+        local enabled="" domain="" lport="" taddr="" tport="" ssl="" raw_redir="" site_redir h2="" ws=""
+        local line rest key val pfx="minigate.${sec}."
+        extract_section_dump "$sec" "$sec_file"
+        while IFS= read -r line; do
+            rest="${line#"$pfx"}"
+            [ "$rest" != "$line" ] || continue
+            key="${rest%%=*}"
+            val="${rest#*=}"
+            case "$val" in \'*\') val="${val#\'}"; val="${val%\'}" ;; esac
+            case "$key" in
+                enabled) enabled="$val" ;;
+                domain) domain="$val" ;;
+                listen_port) lport="$val" ;;
+                target_addr) taddr="$val" ;;
+                target_port) tport="$val" ;;
+                ssl) ssl="$val" ;;
+                http2) h2="$val" ;;
+                websocket) ws="$val" ;;
+                http_redirect) raw_redir="$val" ;;
+            esac
+        done < "$sec_file"
         [ "$enabled" = "1" ] || continue
-        domain=$(uci -q get "minigate.${sec}.domain" 2>/dev/null)
-        lport=$(uci -q get "minigate.${sec}.listen_port" 2>/dev/null); lport="${lport:-443}"
-        taddr=$(uci -q get "minigate.${sec}.target_addr" 2>/dev/null)
-        tport=$(uci -q get "minigate.${sec}.target_port" 2>/dev/null); tport="${tport:-80}"
-        ssl=$(uci -q get "minigate.${sec}.ssl" 2>/dev/null); ssl="${ssl:-1}"
-        h2=$(uci -q get "minigate.${sec}.http2" 2>/dev/null); h2="${h2:-1}"
-        ws=$(uci -q get "minigate.${sec}.websocket" 2>/dev/null); ws="${ws:-1}"
         [ -z "$domain" ] || [ -z "$taddr" ] && continue
-        site_redir=$(resolve_site_redirect "$sec" "$global_redirect")
-        load_proxy_site_ctx "$sec" "$global_redirect" "$global_rto"
+        lport="${lport:-443}"
+        tport="${tport:-80}"
+        ssl="${ssl:-1}"
+        h2="${h2:-1}"
+        ws="${ws:-1}"
+        case "$raw_redir" in
+            1) site_redir="1" ;;
+            0) site_redir="0" ;;
+            *) site_redir="$global_redirect" ;;
+        esac
+        load_proxy_site_ctx "$sec" "$global_redirect" "$global_rto" "$sec_file"
         add_site "$domain" "$lport" "$taddr" "$tport" "$ssl" "$h2s" "$ipv6_listen" "$site_redir" "$h2" "$ws"
     done
 
     # === 兼容旧版子域名规则 (subproxy sections，仅在未迁移沙箱中存在) ===
     local subs
-    subs=$(uci -q show minigate 2>/dev/null | grep '=subproxy$' | cut -d. -f2 | cut -d= -f1)
+    subs=$(grep '=subproxy$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
     for sec in $subs; do
-        local enabled parent prefix taddr tport domain parent_conf settings lport ssl
-        enabled=$(uci -q get "minigate.${sec}.enabled" 2>/dev/null)
+        local enabled="" parent="" prefix="" taddr="" tport="" domain parent_conf settings lport ssl
+        local line rest key val pfx="minigate.${sec}."
+        extract_section_dump "$sec" "$sec_file"
+        while IFS= read -r line; do
+            rest="${line#"$pfx"}"
+            [ "$rest" != "$line" ] || continue
+            key="${rest%%=*}"
+            val="${rest#*=}"
+            case "$val" in \'*\') val="${val#\'}"; val="${val%\'}" ;; esac
+            case "$key" in
+                enabled) enabled="$val" ;;
+                parent_domain) parent="$val" ;;
+                prefix) prefix="$val" ;;
+                target_addr) taddr="$val" ;;
+                target_port) tport="$val" ;;
+            esac
+        done < "$sec_file"
         [ "${enabled:-1}" = "1" ] || continue
-        parent=$(uci -q get "minigate.${sec}.parent_domain" 2>/dev/null)
-        prefix=$(uci -q get "minigate.${sec}.prefix" 2>/dev/null)
-        taddr=$(uci -q get "minigate.${sec}.target_addr" 2>/dev/null)
-        tport=$(uci -q get "minigate.${sec}.target_port" 2>/dev/null); tport="${tport:-80}"
+        tport="${tport:-80}"
         [ -z "$parent" ] || [ -z "$prefix" ] || [ -z "$taddr" ] && continue
 
         domain="${prefix}.${parent}"
@@ -1593,6 +2001,8 @@ generate_sites() {
     reset_site_ctx
     write_lan_domains_list
 
+    [ "$own_gcache" = "1" ] && reset_global_cache
+    [ "$own_dump" = "1" ] && clear_uci_dump
     if [ "$own_tmp" = "1" ]; then
         rm -rf "$GEN_TMP"
         GEN_TMP=""
@@ -1607,7 +2017,11 @@ generate_sites() {
 # 手动指定优先；留空时取 LAN 接口 IPv4，再退回 network.lan.ipaddr（可能是列表或带 /前缀）
 get_lan_ip() {
     local ip
-    ip=$(uci -q get minigate.global.lan_ip 2>/dev/null || true)
+    if [ "${GLOBAL_CACHE_LOADED:-0}" = "1" ]; then
+        ip="$GLOBAL_LAN_IP"
+    else
+        ip=$(uci -q get minigate.global.lan_ip 2>/dev/null || true)
+    fi
     [ -n "$ip" ] || ip=$(ubus call network.interface.lan status 2>/dev/null | \
         jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null || true)
     [ -n "$ip" ] || ip=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
@@ -1618,7 +2032,11 @@ get_lan_ip() {
 
 get_lan_ip6() {
     local ip6
-    ip6=$(uci -q get minigate.global.lan_ip6 2>/dev/null || true)
+    if [ "${GLOBAL_CACHE_LOADED:-0}" = "1" ]; then
+        ip6="$GLOBAL_LAN_IP6"
+    else
+        ip6=$(uci -q get minigate.global.lan_ip6 2>/dev/null || true)
+    fi
     ip6=${ip6%% *}
     ip6=${ip6%%/*}
     [ -n "$ip6" ] && is_ipv6 "$ip6" && echo "$ip6"
@@ -1663,8 +2081,13 @@ remove_lan_hosts() {
 
 # 内容未变时不重载 dnsmasq，避免每次保存都清空整个 DNS 缓存
 sync_lan_hosts() {
-    local ip ip6 domains domain content
-    if [ "$(uci -q get minigate.global.lan_dns 2>/dev/null || true)" != "1" ]; then
+    local ip ip6 domains domain content lan_dns_en
+    if [ "${GLOBAL_CACHE_LOADED:-0}" = "1" ]; then
+        lan_dns_en="${GLOBAL_LAN_DNS:-0}"
+    else
+        lan_dns_en=$(uci -q get minigate.global.lan_dns 2>/dev/null || true)
+    fi
+    if [ "$lan_dns_en" != "1" ]; then
         remove_lan_hosts
         return 0
     fi
@@ -1744,6 +2167,8 @@ prepare_config() {
     backup="${GEN_TMP}/backup"
     output="${GEN_TMP}/nginx-test.log"
     snapshot_config "$backup"
+    prepare_uci_dump
+    load_global_cache
 
     if ! generate_sites || ! generate_main_conf; then
         rc=1
@@ -1761,6 +2186,8 @@ prepare_config() {
         restore_config "$backup"
         write_status error "$message"
     fi
+    reset_global_cache
+    clear_uci_dump
     rm -rf "$GEN_TMP"
     GEN_TMP=""
     return "$rc"
@@ -1936,10 +2363,12 @@ do_validate() {
         printf '{"ok":false,"message":"无法创建临时目录","issues":[]}\n'
         return 1
     }
-    local prev_gen="$GEN_TMP"
+    local prev_gen="$GEN_TMP" prev_dump="$GEN_UCI_DUMP" prev_loc_loaded="$GEN_LOC_LOADED" prev_loc_secs="$GEN_LOC_SECS"
     GEN_TMP="$vtmp"
     : > "${vtmp}/issues.jsonl"
     : > "${vtmp}/ports_checked"
+    prepare_uci_dump
+    load_global_cache
 
     global_redirect=$(get_http_redirect)
     self_pid=$(nginx_pid 2>/dev/null || true)
@@ -2034,50 +2463,103 @@ do_validate() {
         fi
     }
 
+    local vsec_file="${vtmp}/sec.tmp"
+
     # 兼容旧版 wildcard
     local wc_secs sec
-    wc_secs=$(uci -q show minigate 2>/dev/null | grep '=proxy_wildcard$' | cut -d. -f2 | cut -d= -f1)
+    wc_secs=$(grep '=proxy_wildcard$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
     for sec in $wc_secs; do
-        [ "$(uci -q get "minigate.${sec}.enabled" 2>/dev/null)" = "1" ] || continue
-        local dom lport ssl base
-        dom=$(uci -q get "minigate.${sec}.domain" 2>/dev/null)
+        local en="" dom="" lport="" ssl="" base line rest key val pfx="minigate.${sec}."
+        extract_section_dump "$sec" "$vsec_file"
+        while IFS= read -r line; do
+            rest="${line#"$pfx"}"
+            [ "$rest" != "$line" ] || continue
+            key="${rest%%=*}"
+            val="${rest#*=}"
+            case "$val" in \'*\') val="${val#\'}"; val="${val%\'}" ;; esac
+            case "$key" in
+                enabled) en="$val" ;;
+                domain) dom="$val" ;;
+                listen_port) lport="$val" ;;
+                ssl) ssl="$val" ;;
+            esac
+        done < "$vsec_file"
+        [ "$en" = "1" ] || continue
         [ -n "$dom" ] || continue
-        lport=$(uci -q get "minigate.${sec}.listen_port" 2>/dev/null); lport="${lport:-443}"
-        ssl=$(uci -q get "minigate.${sec}.ssl" 2>/dev/null); ssl="${ssl:-0}"
-        base=$(echo "$dom" | sed 's/^\*\.//')
+        lport="${lport:-443}"
+        ssl="${ssl:-0}"
+        base="${dom#\*.}"
         echo "${lport}|${ssl}" > "${vtmp}/wildcard_$(wildcard_key "$base")"
     done
 
     # 检查 config proxy
     local secs
-    secs=$(uci -q show minigate 2>/dev/null | grep '=proxy$' | cut -d. -f2 | cut -d= -f1)
+    secs=$(grep '=proxy$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
     for sec in $secs; do
         total=$((total + 1))
-        [ "$(uci -q get "minigate.${sec}.enabled" 2>/dev/null)" = "1" ] || continue
+        local en="" domain="" lport="" ssl="" raw_redir="" redir cmode="" cid="" hsts="" raw_aliases="" aliases="" auth_en=""
+        local line rest key val pfx="minigate.${sec}."
+        extract_section_dump "$sec" "$vsec_file"
+        while IFS= read -r line; do
+            rest="${line#"$pfx"}"
+            [ "$rest" != "$line" ] || continue
+            key="${rest%%=*}"
+            val="${rest#*=}"
+            if [ "$key" = "aliases" ]; then
+                raw_aliases="$val"
+                continue
+            fi
+            case "$val" in \'*\') val="${val#\'}"; val="${val%\'}" ;; esac
+            case "$key" in
+                enabled) en="$val" ;;
+                domain) domain="$val" ;;
+                listen_port) lport="$val" ;;
+                ssl) ssl="$val" ;;
+                http_redirect) raw_redir="$val" ;;
+                cert_mode) cmode="$val" ;;
+                cert_id) cid="$val" ;;
+                hsts) hsts="$val" ;;
+                auth_enabled) auth_en="$val" ;;
+            esac
+        done < "$vsec_file"
+        [ "$en" = "1" ] || continue
         enabled_cnt=$((enabled_cnt + 1))
-        local domain lport ssl redir cmode cid hsts aliases auth_en
-        domain=$(uci -q get "minigate.${sec}.domain" 2>/dev/null)
-        lport=$(uci -q get "minigate.${sec}.listen_port" 2>/dev/null); lport="${lport:-443}"
-        ssl=$(uci -q get "minigate.${sec}.ssl" 2>/dev/null); ssl="${ssl:-1}"
-        redir=$(resolve_site_redirect "$sec" "$global_redirect")
-        cmode=$(uci -q get "minigate.${sec}.cert_mode" 2>/dev/null); cmode="${cmode:-auto}"
-        cid=$(uci -q get "minigate.${sec}.cert_id" 2>/dev/null)
-        hsts=$(uci -q get "minigate.${sec}.hsts" 2>/dev/null); hsts="${hsts:-0}"
-        aliases=$(uci_get_tokens "minigate.${sec}.aliases")
-        auth_en=$(uci -q get "minigate.${sec}.auth_enabled" 2>/dev/null); auth_en="${auth_en:-0}"
+        lport="${lport:-443}"
+        ssl="${ssl:-1}"
+        case "$raw_redir" in
+            1) redir="1" ;;
+            0) redir="0" ;;
+            *) redir="$global_redirect" ;;
+        esac
+        cmode="${cmode:-auto}"
+        hsts="${hsts:-0}"
+        [ -n "$raw_aliases" ] && aliases=$(uci_tokens_from_raw "$raw_aliases")
+        auth_en="${auth_en:-0}"
         validate_one "$sec" "$domain" "$lport" "$ssl" "$redir" "$cmode" "$cid" "$hsts" "$aliases" "$auth_en"
     done
 
     # 检查旧版 subproxy
     local subs
-    subs=$(uci -q show minigate 2>/dev/null | grep '=subproxy$' | cut -d. -f2 | cut -d= -f1)
+    subs=$(grep '=subproxy$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
     for sec in $subs; do
         total=$((total + 1))
-        [ "$(uci -q get "minigate.${sec}.enabled" 2>/dev/null || echo 1)" = "1" ] || continue
+        local en="" parent="" prefix="" dom pconf settings lport ssl
+        local line rest key val pfx="minigate.${sec}."
+        extract_section_dump "$sec" "$vsec_file"
+        while IFS= read -r line; do
+            rest="${line#"$pfx"}"
+            [ "$rest" != "$line" ] || continue
+            key="${rest%%=*}"
+            val="${rest#*=}"
+            case "$val" in \'*\') val="${val#\'}"; val="${val%\'}" ;; esac
+            case "$key" in
+                enabled) en="$val" ;;
+                parent_domain) parent="$val" ;;
+                prefix) prefix="$val" ;;
+            esac
+        done < "$vsec_file"
+        [ "${en:-1}" = "1" ] || continue
         enabled_cnt=$((enabled_cnt + 1))
-        local parent prefix dom pconf settings lport ssl
-        parent=$(uci -q get "minigate.${sec}.parent_domain" 2>/dev/null)
-        prefix=$(uci -q get "minigate.${sec}.prefix" 2>/dev/null)
         [ -n "$parent" ] && [ -n "$prefix" ] || continue
         dom="${prefix}.${parent}"
         pconf="${vtmp}/wildcard_$(wildcard_key "$parent")"
@@ -2102,7 +2584,11 @@ do_validate() {
     printf '{"ok":%s,"summary":{"total":%d,"enabled":%d,"errors":%d,"warnings":%d},"issues":[%s]}\n' \
         "$ok_bool" "$total" "$enabled_cnt" "$err_cnt" "$warn_cnt" "$issues_json"
 
+    reset_global_cache
     GEN_TMP="$prev_gen"
+    GEN_UCI_DUMP="$prev_dump"
+    GEN_LOC_LOADED="$prev_loc_loaded"
+    GEN_LOC_SECS="$prev_loc_secs"
     rm -rf "$vtmp"
     return 0
 }
@@ -2193,6 +2679,8 @@ render_in_sandbox() {
     LAN_DOMAINS_FILE="${tdir}/lan_domains.list"
     GEN_TMP="$tdir/gen"
     mkdir -p "$GEN_TMP"
+    prepare_uci_dump
+    load_global_cache
     generate_sites && generate_main_conf
 }
 

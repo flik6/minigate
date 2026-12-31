@@ -1694,13 +1694,32 @@
     if (visRef) visRef.addEventListener('click', () => loadStatus());
   }
 
-  function startPolling() {
-    if (state.pollTimer) clearInterval(state.pollTimer);
+  const POLL_INTERVAL_MS = 15000;
+
+  function stopPolling() {
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  function schedulePolling() {
+    stopPolling();
+    if (document.hidden) return;
     state.pollTimer = setInterval(() => {
       if (!document.hidden) loadStatus();
-    }, 8000);
+    }, POLL_INTERVAL_MS);
+  }
+
+  function startPolling() {
+    schedulePolling();
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) loadStatus();
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        loadStatus();
+        schedulePolling();
+      }
     });
   }
 

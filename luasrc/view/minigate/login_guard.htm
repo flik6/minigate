@@ -1220,13 +1220,32 @@
     });
   }
 
-  function startPolling() {
-    if (state.pollTimer) clearInterval(state.pollTimer);
+  const POLL_INTERVAL_MS = 12000;
+
+  function stopPolling() {
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  function schedulePolling() {
+    stopPolling();
+    if (document.hidden) return;
     state.pollTimer = setInterval(() => {
       if (!document.hidden && !state.saving) loadStatus(false);
-    }, 6000);
+    }, POLL_INTERVAL_MS);
+  }
+
+  function startPolling() {
+    schedulePolling();
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) loadStatus(false);
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        if (!state.saving) loadStatus(false);
+        schedulePolling();
+      }
     });
   }
 

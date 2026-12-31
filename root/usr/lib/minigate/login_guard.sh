@@ -37,12 +37,16 @@ case "$NOTIFY_ENABLED" in 0|1) ;; *) NOTIFY_ENABLED=0 ;; esac
 case "$NOTIFY_WINDOW" in ''|*[!0-9]*) NOTIFY_WINDOW=300 ;; esac
 
 DATA_DIR="${MINIGATE_LG_DATA_DIR:-/etc/minigate/login-guard}"
-RUN_DIR="${MINIGATE_LG_RUN_DIR:-/var/run/minigate/login-guard}"
-BANS_FILE="$DATA_DIR/bans.txt"
+RUNTIME_DIR="${MINIGATE_LG_RUN_DIR:-/var/run/minigate/login-guard}"
+RUN_DIR="$RUNTIME_DIR"
+BANS_FILE="${MINIGATE_LG_BANS_FILE:-$DATA_DIR/bans.txt}"
+RUNTIME_BANS_FILE="$RUNTIME_DIR/bans.txt"
+BANS_DIRTY_FILE="$RUNTIME_DIR/bans.dirty"
+BANS_FLUSH_INTERVAL="${MINIGATE_LG_BANS_FLUSH_INTERVAL:-600}"
 RECIDIVE_FILE="$DATA_DIR/recidive.txt"
-COUNTER_DIR="$RUN_DIR/counters"
-NOTIFY_LAST_FILE="$RUN_DIR/notify.last"
-NOTIFY_PENDING_FILE="$RUN_DIR/notify.pending"
+COUNTER_DIR="${MINIGATE_LG_COUNTER_DIR:-$RUNTIME_DIR/counters}"
+NOTIFY_LAST_FILE="$RUNTIME_DIR/notify.last"
+NOTIFY_PENDING_FILE="$RUNTIME_DIR/notify.pending"
 NOTIFY_SCRIPT="${MINIGATE_NOTIFY_SCRIPT:-/usr/lib/minigate/notify.sh}"
 LOG_FILE="${MINIGATE_LG_LOG:-/var/log/minigate-login-guard.log}"
 ACCESS_LOG="${MINIGATE_ACCESS_LOG:-/var/log/minigate-access.log}"
@@ -50,16 +54,28 @@ SET4="login_banned_v4"
 SET6="login_banned_v6"
 TABLE="inet fw4"
 WATCHDOG_INTERVAL="${MINIGATE_LG_WATCHDOG:-30}"
+WATCHDOG_IDLE_INTERVAL="${MINIGATE_LG_WATCHDOG_IDLE:-60}"
 ACCESS_POLL_INTERVAL="${MINIGATE_ACCESS_POLL:-2}"
 RECIDIVE_WINDOW=86400
 RECIDIVE_MAX=604800
 LAN6_NETS=""
+LG_DAEMON_MODE=0
 WATCHER_STOPPING=0
 WATCHER_GOT_USR1=0
+WATCHDOG_SLEEP_PID=""
 ACCESS_LOOP_PID=""
+SYSLOG_LOOP_PID=""
+ACCESS_TAIL_PID_FILE="$RUNTIME_DIR/access.tail.pid"
+ACCESS_RESTART_FLAG="$RUNTIME_DIR/access.restart"
+ACCESS_STOP_FLAG="$RUNTIME_DIR/access.stop"
 
-mkdir -p "$DATA_DIR" "$COUNTER_DIR"
-touch "$BANS_FILE"
+case "$BANS_FLUSH_INTERVAL" in ''|*[!0-9]*|0) BANS_FLUSH_INTERVAL=600 ;; esac
+case "$WATCHDOG_INTERVAL" in ''|*[!0-9]*|0) WATCHDOG_INTERVAL=30 ;; esac
+case "$WATCHDOG_IDLE_INTERVAL" in ''|*[!0-9]*|0) WATCHDOG_IDLE_INTERVAL=60 ;; esac
+[ "$WATCHDOG_IDLE_INTERVAL" -lt "$WATCHDOG_INTERVAL" ] && WATCHDOG_IDLE_INTERVAL="$WATCHDOG_INTERVAL"
+
+mkdir -p "$(dirname "$BANS_FILE")" "$RUNTIME_DIR" "$COUNTER_DIR" 2>/dev/null || true
+touch "$BANS_FILE" 2>/dev/null || true
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG_FILE"
@@ -245,10 +261,131 @@ ensure_nft() {
     return 0
 }
 
-# 防火墙重载后，随包的集合会重新出现但内容为空；持久化文件里仍有未过期封禁时恢复
+# === 封禁表内存缓冲（tmpfs）与延迟批量落盘 ===
+
+# 在 $RUNTIME_DIR/bans.txt 存在且不旧于 $BANS_FILE 时优先读内存副本，否则读持久化文件
+active_bans_file() {
+    if [ -f "$RUNTIME_BANS_FILE" ] && { [ ! -f "$BANS_FILE" ] || [ ! "$BANS_FILE" -nt "$RUNTIME_BANS_FILE" ]; }; then
+        printf '%s\n' "$RUNTIME_BANS_FILE"
+    else
+        printf '%s\n' "$BANS_FILE"
+    fi
+}
+
+# 读取当前活跃（未过期）封禁条目，优先使用 tmpfs 内存副本
+read_active_bans() {
+    local src now ip exp kind note
+    src=$(active_bans_file)
+    [ -f "$src" ] || return 0
+    now=$(date +%s)
+    while read -r ip exp kind note; do
+        [ -n "$ip" ] || continue
+        case "$exp" in ''|*[!0-9]*) continue ;; esac
+        [ "$exp" -gt "$now" ] || continue
+        printf '%s %s%s%s\n' "$ip" "$exp" "${kind:+ $kind}" "${note:+ $note}"
+    done < "$src"
+}
+
+with_bans_lock() {
+    if command -v flock >/dev/null 2>&1 && [ -d "$RUNTIME_DIR" ] && [ -w "$RUNTIME_DIR" ]; then
+        (
+            exec 6>"$RUNTIME_DIR/bans.lock"
+            flock -x 6 2>/dev/null || true
+            "$@"
+        )
+    else
+        "$@"
+    fi
+}
+
+# 守护进程启动时从持久化 $BANS_FILE 初始化内存副本 $RUNTIME_DIR/bans.txt
+init_runtime_bans() {
+    mkdir -p "$RUNTIME_DIR" 2>/dev/null || return 1
+    local tmp="${RUNTIME_BANS_FILE}.tmp.$$"
+    if [ -f "$BANS_FILE" ]; then
+        cp -f "$BANS_FILE" "$tmp" 2>/dev/null || : > "$tmp"
+    else
+        : > "$tmp"
+    fi
+    mv -f "$tmp" "$RUNTIME_BANS_FILE"
+    rm -f "$BANS_DIRTY_FILE"
+}
+
+_sync_runtime_copy_unlocked() {
+    [ -f "$RUNTIME_BANS_FILE" ] || return 0
+    local tmp="${RUNTIME_BANS_FILE}.tmp.$$"
+    if cp -f "$BANS_FILE" "$tmp" 2>/dev/null && mv -f "$tmp" "$RUNTIME_BANS_FILE" 2>/dev/null; then
+        rm -f "$BANS_DIRTY_FILE"
+    else
+        rm -f "$tmp" 2>/dev/null || true
+    fi
+}
+
+_flush_bans_to_disk_unlocked() {
+    local force="${1:-0}" tmp
+    [ -f "$RUNTIME_BANS_FILE" ] || return 0
+    [ "$force" = "1" ] || [ -f "$BANS_DIRTY_FILE" ] || return 0
+    if [ -f "$BANS_FILE" ] && command -v cmp >/dev/null 2>&1 && cmp -s "$RUNTIME_BANS_FILE" "$BANS_FILE" 2>/dev/null; then
+        rm -f "$BANS_DIRTY_FILE"
+        return 0
+    fi
+    mkdir -p "$(dirname "$BANS_FILE")" 2>/dev/null || true
+    tmp="${BANS_FILE}.tmp.$$"
+    if cp -f "$RUNTIME_BANS_FILE" "$tmp" 2>/dev/null && mv -f "$tmp" "$BANS_FILE" 2>/dev/null; then
+        rm -f "$BANS_DIRTY_FILE"
+        return 0
+    fi
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+}
+
+flush_bans_to_disk() {
+    with_bans_lock _flush_bans_to_disk_unlocked "${1:-0}"
+}
+
+_prune_expired_bans_unlocked() {
+    local src target now tmp changed=0 ip exp kind note
+    src=$(active_bans_file)
+    [ -s "$src" ] || return 0
+    if [ "$LG_DAEMON_MODE" = "1" ] && [ -d "$RUNTIME_DIR" ]; then
+        target="$RUNTIME_BANS_FILE"
+    else
+        target="$BANS_FILE"
+    fi
+    now=$(date +%s)
+    tmp="${target}.tmp.$$"
+    : > "$tmp"
+    while read -r ip exp kind note; do
+        [ -n "$ip" ] || continue
+        case "$exp" in ''|*[!0-9]*) changed=1; continue ;; esac
+        if [ "$exp" -gt "$now" ]; then
+            printf '%s %s%s%s\n' "$ip" "$exp" "${kind:+ $kind}" "${note:+ $note}" >> "$tmp"
+        else
+            changed=1
+        fi
+    done < "$src"
+    if [ "$changed" = "1" ]; then
+        mv -f "$tmp" "$target"
+        if [ "$target" = "$RUNTIME_BANS_FILE" ]; then
+            touch "$BANS_DIRTY_FILE"
+        else
+            _sync_runtime_copy_unlocked
+        fi
+    else
+        rm -f "$tmp"
+    fi
+}
+
+prune_expired_bans() {
+    with_bans_lock _prune_expired_bans_unlocked
+}
+
+# 防火墙重载后，随包的集合会重新出现但内容为空；封禁表里仍有未过期封禁时恢复
 sets_lost_bans() {
     # ip/exp 必须是局部变量：shell 的 local 是动态作用域，读到文件末尾会清空调用方的 ip
-    local now set ip exp kind note
+    local now set src ip exp kind note
+    src=$(active_bans_file)
+    [ -f "$src" ] || return 1
     now=$(date +%s)
     for set in "$SET4" "$SET6"; do
         nft list set $TABLE $set 2>/dev/null | grep -q 'elements' && continue
@@ -257,7 +394,7 @@ sets_lost_bans() {
             case "$exp" in ''|*[!0-9]*) continue ;; esac
             [ "$exp" -gt "$now" ] || continue
             [ "$(set_for_ip "$ip")" = "$set" ] && return 0
-        done < "$BANS_FILE"
+        done < "$src"
     done
     return 1
 }
@@ -278,15 +415,32 @@ kind_label() {
     esac
 }
 
+_persist_ban_unlocked() {
+    local ip="${1:-}" exp="${2:-}" kind="${3:-}" note="${4:-}" sync_now="${5:-0}" src target tmp
+    src=$(active_bans_file)
+    if [ "$sync_now" != "1" ] && [ "$LG_DAEMON_MODE" = "1" ] && [ -d "$RUNTIME_DIR" ]; then
+        target="$RUNTIME_BANS_FILE"
+    else
+        target="$BANS_FILE"
+    fi
+    tmp="${target}.tmp.$$"
+    awk -v target="$ip" '$1 != target' "$src" > "$tmp" 2>/dev/null || : > "$tmp"
+    echo "$ip $exp${kind:+ $kind}${note:+ $note}" >> "$tmp"
+    mv -f "$tmp" "$target"
+    if [ "$target" = "$RUNTIME_BANS_FILE" ]; then
+        touch "$BANS_DIRTY_FILE"
+    else
+        _sync_runtime_copy_unlocked
+    fi
+}
+
 persist_ban() {
-    local ip="${1:-}" exp="${2:-}" kind="${3:-}" note
+    local ip="${1:-}" exp="${2:-}" kind="${3:-}" note sync_now="${5:-0}"
     note=$(sanitize_note "${4:-}")
     if [ -n "$note" ] && [ -z "$kind" ]; then
         kind="manual"
     fi
-    awk -v target="$ip" '$1 != target' "$BANS_FILE" > "${BANS_FILE}.tmp" 2>/dev/null || : > "${BANS_FILE}.tmp"
-    echo "$ip $exp${kind:+ $kind}${note:+ $note}" >> "${BANS_FILE}.tmp"
-    mv "${BANS_FILE}.tmp" "$BANS_FILE"
+    with_bans_lock _persist_ban_unlocked "$ip" "$exp" "$kind" "$note" "$sync_now"
 }
 
 # === 累犯升级（24h 内再次触发封禁时长翻倍，上限 7 天） ===
@@ -429,24 +583,41 @@ ban_ip() {
     notify_ban "$ip" "$kind" "$dur"
 }
 
-# === 启动时从持久化文件恢复封禁 ===
-restore_bans() {
-    [ -f "$BANS_FILE" ] || return 0
-    local now=$(date +%s)
-    local tmp="${BANS_FILE}.tmp"
-    > "$tmp"
-    local count=0 ip exp kind note
+# === 启动或防火墙重载时恢复封禁 ===
+_restore_bans_unlocked() {
+    local src target now tmp count=0 dropped=0 ip exp kind note
+    src=$(active_bans_file)
+    [ -f "$src" ] || return 0
+    if [ "$LG_DAEMON_MODE" = "1" ] && [ -d "$RUNTIME_DIR" ]; then
+        target="$RUNTIME_BANS_FILE"
+    else
+        target="$BANS_FILE"
+    fi
+    now=$(date +%s)
+    tmp="${target}.tmp.$$"
+    : > "$tmp"
     while read -r ip exp kind note; do
         [ -z "$ip" ] && continue
-        case "$exp" in ''|*[!0-9]*) continue ;; esac
+        case "$exp" in ''|*[!0-9]*) dropped=1; continue ;; esac
         if [ "$exp" -gt "$now" ] && [ -n "$(set_for_ip "$ip")" ]; then
             add_ban_element "$ip" $((exp - now))
             echo "$ip $exp${kind:+ $kind}${note:+ $note}" >> "$tmp"
             count=$((count + 1))
+        else
+            dropped=1
         fi
-    done < "$BANS_FILE"
-    mv "$tmp" "$BANS_FILE"
+    done < "$src"
+    mv -f "$tmp" "$target"
+    if [ "$target" = "$RUNTIME_BANS_FILE" ]; then
+        [ "$dropped" -eq 1 ] && touch "$BANS_DIRTY_FILE"
+    else
+        _sync_runtime_copy_unlocked
+    fi
     [ $count -gt 0 ] && log "从持久化文件恢复 $count 条封禁"
+}
+
+restore_bans() {
+    with_bans_lock _restore_bans_unlocked
 }
 
 # === 处理一条登录失败 ===
@@ -511,11 +682,18 @@ extract_json_field() {
 }
 
 is_luci_failed_post() {
-    local line="${1:-}"
-    echo "$line" | grep -q '"method":"POST"' || return 1
-    echo "$line" | grep -q '"status":403' || return 1
-    echo "$line" | grep -Eq '"uri":"/cgi-bin/luci(/|")' || return 1
-    return 0
+    case "${1:-}" in
+        *'"method":"POST"'*) ;;
+        *) return 1 ;;
+    esac
+    case "${1:-}" in
+        *'"status":403'*) ;;
+        *) return 1 ;;
+    esac
+    case "${1:-}" in
+        *'"uri":"/cgi-bin/luci"'*|*'"uri":"/cgi-bin/luci/'*) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 access_log_size() {
@@ -524,42 +702,38 @@ access_log_size() {
     case "${1:-0}" in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac
 }
 
+restart_access_tail() {
+    [ "$LUCI_ENABLED" = "1" ] || return 0
+    : > "$ACCESS_RESTART_FLAG" 2>/dev/null || true
+    if [ -f "$ACCESS_TAIL_PID_FILE" ]; then
+        local tpid=""
+        read -r tpid < "$ACCESS_TAIL_PID_FILE" 2>/dev/null || true
+        [ -n "$tpid" ] && kill "$tpid" 2>/dev/null || true
+    fi
+}
+
 access_log_loop() {
     local from_start="${1:-0}"
-    local fifo="$RUN_DIR/access.fifo.$$"
-    local restart_flag="$RUN_DIR/access.restart.$$"
-    local stop_flag="$RUN_DIR/access.stop.$$"
-    local tail_pid="" mon_pid="" reader_pid="" tail_opt=""
+    local fifo="$RUNTIME_DIR/access.fifo.$$"
+    local tail_pid="" tail_opt="" line ip
 
     cleanup_access_loop() {
-        : > "$stop_flag" 2>/dev/null || true
-        [ -n "$mon_pid" ] && kill "$mon_pid" 2>/dev/null || true
+        : > "$ACCESS_STOP_FLAG" 2>/dev/null || true
         [ -n "$tail_pid" ] && kill "$tail_pid" 2>/dev/null || true
-        [ -n "$reader_pid" ] && kill "$reader_pid" 2>/dev/null || true
-        rm -f "$fifo" "$restart_flag" "$stop_flag"
+        rm -f "$fifo" "$ACCESS_TAIL_PID_FILE"
     }
 
     on_access_usr1() {
-        : > "$restart_flag" 2>/dev/null || true
+        : > "$ACCESS_RESTART_FLAG" 2>/dev/null || true
         [ -n "$tail_pid" ] && kill "$tail_pid" 2>/dev/null || true
     }
 
     trap 'cleanup_access_loop; exit 0' TERM INT
     trap 'on_access_usr1' USR1
 
-    while [ ! -f "$stop_flag" ]; do
-        rm -f "$restart_flag" "$fifo"
+    while [ ! -f "$ACCESS_STOP_FLAG" ]; do
+        rm -f "$ACCESS_RESTART_FLAG" "$fifo"
         touch "$ACCESS_LOG" 2>/dev/null || true
-        if ! mkfifo "$fifo" 2>/dev/null; then
-            tail -n 0 -f "$ACCESS_LOG" 2>/dev/null | while read -r line; do
-                is_luci_failed_post "$line" || continue
-                ip=$(echo "$line" | extract_json_field client)
-                handle_failure "$ip" luci
-            done
-            sleep 1
-            continue
-        fi
-
         if [ "$from_start" = "1" ]; then
             tail_opt="-n +1"
         else
@@ -567,53 +741,37 @@ access_log_loop() {
         fi
         from_start=1
 
-        (
-            while IFS= read -r line; do
+        if ! mkfifo "$fifo" 2>/dev/null; then
+            # shellcheck disable=SC2086
+            tail $tail_opt -f "$ACCESS_LOG" 2>/dev/null | while IFS= read -r line; do
                 is_luci_failed_post "$line" || continue
                 ip=$(echo "$line" | extract_json_field client)
                 handle_failure "$ip" luci
-            done < "$fifo"
-        ) &
-        reader_pid=$!
+            done
+            [ -f "$ACCESS_STOP_FLAG" ] && break
+            sleep 1
+            continue
+        fi
 
+        # 单一子 Shell 直接消费 FIFO，省去独立 reader 与高频 2s 轮询子 Shell
         # shellcheck disable=SC2086
         tail $tail_opt -f "$ACCESS_LOG" > "$fifo" 2>/dev/null &
         tail_pid=$!
+        printf '%s\n' "$tail_pid" > "$ACCESS_TAIL_PID_FILE" 2>/dev/null || true
 
-        (
-            prev_size=$(access_log_size)
-            while kill -0 "$tail_pid" 2>/dev/null; do
-                sleep "$ACCESS_POLL_INTERVAL"
-                cur_size=$(access_log_size)
-                if [ "$cur_size" -lt "$prev_size" ]; then
-                    : > "$restart_flag" 2>/dev/null || true
-                    kill "$tail_pid" 2>/dev/null || true
-                    break
-                fi
-                prev_size="$cur_size"
-            done
-        ) &
-        mon_pid=$!
+        while IFS= read -r line; do
+            is_luci_failed_post "$line" || continue
+            ip=$(echo "$line" | extract_json_field client)
+            handle_failure "$ip" luci
+        done < "$fifo"
 
-        while kill -0 "$tail_pid" 2>/dev/null; do
-            wait "$tail_pid" 2>/dev/null || true
-        done
-
-        kill "$mon_pid" 2>/dev/null || true
-        wait "$mon_pid" 2>/dev/null || true
-        if [ -f "$restart_flag" ]; then
-            wait "$reader_pid" 2>/dev/null || true
-        else
-            kill "$reader_pid" 2>/dev/null || true
-            wait "$reader_pid" 2>/dev/null || true
-        fi
-        mon_pid=""
+        kill "$tail_pid" 2>/dev/null || true
+        wait "$tail_pid" 2>/dev/null || true
         tail_pid=""
-        reader_pid=""
-        rm -f "$fifo"
+        rm -f "$fifo" "$ACCESS_TAIL_PID_FILE"
 
-        [ -f "$stop_flag" ] && break
-        if [ -f "$restart_flag" ]; then
+        [ -f "$ACCESS_STOP_FLAG" ] && break
+        if [ -f "$ACCESS_RESTART_FLAG" ]; then
             log "检测到访问日志截断或 USR1 信号，重启访问日志监听"
         else
             sleep 1
@@ -624,17 +782,46 @@ access_log_loop() {
 }
 
 syslog_loop() {
-    logread -f 2>/dev/null | while read -r line; do
-        case "$line" in
-            *"Bad password attempt"*"from"*|\
-            *"Login attempt for nonexistent user"*"from"*)
-                handle_failure "$(extract_ip "$line" 1)" ssh
-                ;;
-            *"luci: failed login"*"from"*)
-                handle_failure "$(extract_ip "$line" 0)" luci
-                ;;
-        esac
-    done
+    local fifo="$RUNTIME_DIR/syslog.fifo.$$"
+    local lr_pid="" line
+
+    cleanup_syslog_loop() {
+        [ -n "$lr_pid" ] && kill "$lr_pid" 2>/dev/null || true
+        rm -f "$fifo"
+    }
+
+    trap 'cleanup_syslog_loop; exit 0' TERM INT
+
+    rm -f "$fifo"
+    if mkfifo "$fifo" 2>/dev/null; then
+        logread -f > "$fifo" 2>/dev/null &
+        lr_pid=$!
+        while IFS= read -r line; do
+            case "$line" in
+                *"Bad password attempt"*"from"*|\
+                *"Login attempt for nonexistent user"*"from"*)
+                    handle_failure "$(extract_ip "$line" 1)" ssh
+                    ;;
+                *"luci: failed login"*"from"*)
+                    handle_failure "$(extract_ip "$line" 0)" luci
+                    ;;
+            esac
+        done < "$fifo"
+        cleanup_syslog_loop
+        wait "$lr_pid" 2>/dev/null || true
+    else
+        logread -f 2>/dev/null | while IFS= read -r line; do
+            case "$line" in
+                *"Bad password attempt"*"from"*|\
+                *"Login attempt for nonexistent user"*"from"*)
+                    handle_failure "$(extract_ip "$line" 1)" ssh
+                    ;;
+                *"luci: failed login"*"from"*)
+                    handle_failure "$(extract_ip "$line" 0)" luci
+                    ;;
+            esac
+        done
+    fi
 }
 
 repair_nft() {
@@ -652,17 +839,70 @@ trim_log() {
     tail -n 500 "$LOG_FILE" > "${LOG_FILE}.tmp" && mv -f "${LOG_FILE}.tmp" "$LOG_FILE"
 }
 
-# === 后台 watchdog：防火墙重载后尽快恢复封禁 ===
+has_watchdog_activity() {
+    local f src
+    [ -s "$NOTIFY_PENDING_FILE" ] && return 0
+    [ -f "$BANS_DIRTY_FILE" ] && return 0
+    src=$(active_bans_file)
+    [ -s "$src" ] && return 0
+    for f in "$COUNTER_DIR"/*; do
+        [ -f "$f" ] && return 0
+    done
+    return 1
+}
+
+watchdog_sleep_interval() {
+    if has_watchdog_activity; then
+        echo "$WATCHDOG_INTERVAL"
+    else
+        echo "$WATCHDOG_IDLE_INTERVAL"
+    fi
+}
+
+# === 主循环 watchdog：防火墙重载恢复、脏封禁表批量落盘与动态自适应休眠 ===
 watchdog_loop() {
-    local tick=0
-    while true; do
-        sleep "$WATCHDOG_INTERVAL"
+    local now last_flush_ts last_maint_ts prev_access_size=0 cur_access_size sleep_sec
+    now=$(date +%s)
+    last_flush_ts="$now"
+    last_maint_ts="$now"
+    [ "$LUCI_ENABLED" = "1" ] && prev_access_size=$(access_log_size)
+
+    while [ "$WATCHER_STOPPING" = "0" ]; do
+        sleep_sec=$(watchdog_sleep_interval)
+        WATCHER_GOT_USR1=0
+        sleep "$sleep_sec" &
+        WATCHDOG_SLEEP_PID=$!
+        wait "$WATCHDOG_SLEEP_PID" 2>/dev/null || true
+        WATCHDOG_SLEEP_PID=""
+
+        [ "$WATCHER_STOPPING" = "0" ] || break
+        if [ "$WATCHER_GOT_USR1" = "1" ]; then
+            [ "$LUCI_ENABLED" = "1" ] && prev_access_size=$(access_log_size)
+            continue
+        fi
+
+        if [ "$LUCI_ENABLED" = "1" ]; then
+            cur_access_size=$(access_log_size)
+            if [ "$cur_access_size" -lt "$prev_access_size" ]; then
+                restart_access_tail
+            fi
+            prev_access_size="$cur_access_size"
+        fi
+
         repair_nft
         flush_notify_pending
-        tick=$((tick + 1))
-        if [ $((tick % 10)) -eq 0 ]; then
+
+        now=$(date +%s)
+        if [ $((now - last_maint_ts)) -ge 300 ]; then
             load_lan6_nets
             trim_log
+            prune_expired_bans
+            last_maint_ts="$now"
+        fi
+        if [ $((now - last_flush_ts)) -ge "$BANS_FLUSH_INTERVAL" ]; then
+            prune_expired_bans
+            flush_bans_to_disk
+            last_flush_ts="$now"
         fi
     done
 }
@@ -676,14 +916,25 @@ stop_process_tree() {
 }
 
 # procd 停止时只向本进程发 TERM；logread -f / tail -f 忽略 SIGPIPE 不会自行退出，需逐个结束。
-# 停止后不再拦截（与旧版移除规则一致），持久化文件保留，下次启动恢复。
+# 停止前先将 tmpfs 脏封禁表同步落盘，再清空 nft 集合，下次启动零丢失恢复。
 stop_watcher() {
-    local child
+    local child tpid=""
     WATCHER_STOPPING=1
-    trap - TERM INT USR1
+    trap - TERM INT USR1 EXIT
+    : > "$ACCESS_STOP_FLAG" 2>/dev/null || true
+    [ -n "$WATCHDOG_SLEEP_PID" ] && kill "$WATCHDOG_SLEEP_PID" 2>/dev/null || true
+    if [ -f "$ACCESS_TAIL_PID_FILE" ]; then
+        read -r tpid < "$ACCESS_TAIL_PID_FILE" 2>/dev/null || true
+        [ -n "$tpid" ] && kill "$tpid" 2>/dev/null || true
+    fi
+    [ -n "$ACCESS_LOOP_PID" ] && stop_process_tree "$ACCESS_LOOP_PID"
+    [ -n "$SYSLOG_LOOP_PID" ] && stop_process_tree "$SYSLOG_LOOP_PID"
     for child in $(pgrep -P $$ 2>/dev/null); do
         stop_process_tree "$child"
     done
+    wait 2>/dev/null || true
+    flush_bans_to_disk
+    rm -f "$ACCESS_TAIL_PID_FILE" "$ACCESS_RESTART_FLAG" "$ACCESS_STOP_FLAG"
     nft flush set $TABLE $SET4 2>/dev/null
     nft flush set $TABLE $SET6 2>/dev/null
     log "登录防护已停止"
@@ -692,8 +943,9 @@ stop_watcher() {
 
 on_watcher_usr1() {
     WATCHER_GOT_USR1=1
-    if [ -n "$ACCESS_LOOP_PID" ] && kill -0 "$ACCESS_LOOP_PID" 2>/dev/null; then
-        kill -USR1 "$ACCESS_LOOP_PID" 2>/dev/null || true
+    restart_access_tail
+    if [ -n "$WATCHDOG_SLEEP_PID" ]; then
+        kill "$WATCHDOG_SLEEP_PID" 2>/dev/null || true
     fi
 }
 
@@ -704,27 +956,35 @@ run_watcher() {
         exit 0
     }
 
+    LG_DAEMON_MODE=1
+    rm -f "$ACCESS_STOP_FLAG" "$ACCESS_RESTART_FLAG" "$ACCESS_TAIL_PID_FILE"
+    init_runtime_bans
     load_lan6_nets
     ensure_nft
     restore_bans
-    log "登录防护启动 阈值=$THRESHOLD(SSH=$SSH_THRESHOLD,LuCI=$LUCI_THRESHOLD) 窗口=${WINDOW}s 封禁=$(fmt_duration "$BANTIME")"
+    log "登录防护启动 阈值=$THRESHOLD(SSH=$SSH_THRESHOLD,LuCI=$LUCI_THRESHOLD) 窗口=${WINDOW}s 封禁=$(fmt_duration "$BANTIME") SSH=${SSH_ENABLED} LuCI=${LUCI_ENABLED}"
 
     WATCHER_STOPPING=0
+    trap 'flush_bans_to_disk' EXIT
     trap stop_watcher TERM INT
     trap on_watcher_usr1 USR1
-    watchdog_loop &
-    # MiniGate 反代访问 LuCI 时，LuCI 日志只会看到反代内网 IP。
-    # 这里补充监听 nginx access log，用 JSON client 字段记录真实公网 IP。
-    access_log_loop &
-    ACCESS_LOOP_PID=$!
-    syslog_loop &
-    # 在 wait 中才能及时响应 TERM / USR1；收到 USR1 时继续等待，不退出主循环
-    while [ "$WATCHER_STOPPING" = "0" ]; do
-        WATCHER_GOT_USR1=0
-        wait
-        [ "$WATCHER_GOT_USR1" = "1" ] && continue
-        break
-    done
+
+    # 按需启动：luci_enabled=0 时完全不启动 access_log_loop / tail -f
+    if [ "$LUCI_ENABLED" = "1" ]; then
+        # MiniGate 反代访问 LuCI 时，LuCI 日志只会看到反代内网 IP。
+        # 这里补充监听 nginx access log，用 JSON client 字段记录真实公网 IP。
+        access_log_loop &
+        ACCESS_LOOP_PID=$!
+    fi
+
+    # 按需启动：ssh_enabled=0 时完全不启动 logread -f / SSH 监控循环
+    if [ "$SSH_ENABLED" = "1" ]; then
+        syslog_loop &
+        SYSLOG_LOOP_PID=$!
+    fi
+
+    # 主进程直接承载 watchdog_loop，减少常驻子 Shell 数量
+    watchdog_loop
 }
 
 # === CLI 命令 ===
@@ -768,20 +1028,41 @@ cmd_list() {
 }
 
 cmd_status() {
-    local banned watching
-    banned=$(parse_set_json | wc -l)
-    watching=$(ls "$COUNTER_DIR" 2>/dev/null | wc -l)
+    local out active_bans banned watching f ip secs
+    out=$(parse_set_json)
+    active_bans=$(read_active_bans)
+    if [ -n "$out" ]; then
+        banned=$(printf '%s\n' "$out" | wc -l)
+        set -- $banned; banned="${1:-0}"
+    elif [ -n "$active_bans" ] && ! nft list set $TABLE $SET4 >/dev/null 2>&1; then
+        out=$(printf '%s\n' "$active_bans" | awk -v now="$(date +%s)" '{ rem = $2 - now; if (rem > 0) print $1, rem }')
+        if [ -n "$out" ]; then
+            banned=$(printf '%s\n' "$out" | wc -l)
+            set -- $banned; banned="${1:-0}"
+        else
+            banned=0
+        fi
+    else
+        banned=0
+    fi
+    watching=0
+    for f in "$COUNTER_DIR"/*; do
+        [ -f "$f" ] && watching=$((watching + 1))
+    done
     echo "已封禁 IP 数: $banned"
     echo "失败计数中的 IP: $watching"
     if [ "$banned" -gt 0 ]; then
         echo "--- 已封禁 ---"
-        cmd_list | tail -n +2
+        printf '%s\n' "$out" | while read -r ip secs; do
+            [ -n "$ip" ] || continue
+            printf "  %-40s 剩余 %s\n" "$ip" "$(fmt_duration "$secs")"
+        done
     fi
     if [ "$watching" -gt 0 ]; then
         echo "--- 失败计数详情 ---"
         for f in "$COUNTER_DIR"/*; do
             [ -f "$f" ] || continue
-            local ip count first kind now age limit
+            local count first kind now age limit
             ip=$(basename "$f")
             read -r first count kind < "$f"
             now=$(date +%s)
@@ -792,13 +1073,21 @@ cmd_status() {
     fi
 }
 
+_unban_persist_unlocked() {
+    local ip="$1" src tmp
+    src=$(active_bans_file)
+    tmp="${BANS_FILE}.tmp.$$"
+    awk -v target="$ip" '$1 != target' "$src" > "$tmp" 2>/dev/null || : > "$tmp"
+    mv -f "$tmp" "$BANS_FILE"
+    _sync_runtime_copy_unlocked
+}
+
 cmd_unban() {
     local ip="${1:-}" set
     set=$(set_for_ip "$ip")
     [ -n "$set" ] || { echo "用法: $0 unban <IP>" >&2; return 1; }
     nft delete element $TABLE $set "{ $ip }" 2>&1
-    awk -v target="$ip" '$1 != target' "$BANS_FILE" > "${BANS_FILE}.tmp" 2>/dev/null || : > "${BANS_FILE}.tmp"
-    mv "${BANS_FILE}.tmp" "$BANS_FILE"
+    with_bans_lock _unban_persist_unlocked "$ip"
     rm -f "$COUNTER_DIR/$ip"
     clear_recidive "$ip"
     echo "✓ 已解封 $ip"
@@ -868,16 +1157,22 @@ cmd_ban() {
         echo "✗ 封禁 $ip 失败" >&2
         return 1
     fi
-    persist_ban "$ip" $(($(date +%s) + duration)) manual "$note"
+    persist_ban "$ip" $(($(date +%s) + duration)) manual "$note" 1
     rm -f "$COUNTER_DIR/$ip"
     echo "✓ 已封禁 $ip"
     log "MANUAL ban $ip $(fmt_duration "$duration")${note:+（备注：$note）}"
 }
 
+_flush_persist_unlocked() {
+    : > "$BANS_FILE"
+    _sync_runtime_copy_unlocked
+    rm -f "$BANS_DIRTY_FILE"
+}
+
 cmd_flush() {
     nft flush set $TABLE $SET4 2>&1 || true
     nft flush set $TABLE $SET6 2>&1 || true
-    > "$BANS_FILE"
+    with_bans_lock _flush_persist_unlocked
     rm -f "$RECIDIVE_FILE" "$NOTIFY_PENDING_FILE"
     rm -rf "$COUNTER_DIR"/*
     echo "✓ 已清空所有封禁"

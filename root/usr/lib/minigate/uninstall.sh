@@ -206,6 +206,7 @@ remove_registered_packages() {
 remove_program_files() {
     rm -f \
         "$(root_path /etc/init.d/minigate)" \
+        "$(root_path /etc/hotplug.d/iface/99-minigate-ddns)" \
         "$(root_path /usr/lib/lua/luci/controller/minigate.lua)" \
         "$(root_path /usr/lib/lua/luci/i18n/minigate.zh-cn.lmo)" \
         "$(root_path /usr/share/nftables.d/table-pre/20-minigate-login-guard.nft)" \

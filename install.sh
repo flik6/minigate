@@ -97,6 +97,12 @@ if [ -d "$D/root/usr/lib/minigate/providers" ]; then
 fi
 cp -R "$D"/root/usr/lib/minigate/geo /usr/lib/minigate/
 cp "$D"/root/etc/init.d/minigate /etc/init.d/; chmod +x /etc/init.d/minigate
+# 接口 hotplug 钩子（WAN 变更时立即触发 DDNS 同步）
+if [ -f "$D/root/etc/hotplug.d/iface/99-minigate-ddns" ]; then
+    mkdir -p /etc/hotplug.d/iface
+    cp "$D/root/etc/hotplug.d/iface/99-minigate-ddns" /etc/hotplug.d/iface/99-minigate-ddns
+    chmod +x /etc/hotplug.d/iface/99-minigate-ddns
+fi
 # 登录防护的封禁集合和规则随防火墙每次重载自动加载
 mkdir -p /usr/share/nftables.d/table-pre /usr/share/nftables.d/chain-pre/input
 cp "$D"/root/usr/share/nftables.d/table-pre/20-minigate-login-guard.nft /usr/share/nftables.d/table-pre/
@@ -170,6 +176,10 @@ done
 
 # 执行幂等配置迁移（若存在）
 [ -x /usr/lib/minigate/migrate.sh ] && /bin/sh /usr/lib/minigate/migrate.sh || true
+# 升级/安装时裁剪冗余 dnsapi 插件，释放路由器 Flash 空间
+if [ -d /etc/minigate/acme/data/dnsapi ] && [ -f /usr/lib/minigate/acme.sh ]; then
+    /bin/sh /usr/lib/minigate/acme.sh prune >/dev/null 2>&1 || true
+fi
 
 mkdir -p /usr/lib/lua/luci/controller
 mkdir -p /usr/lib/lua/luci/model/cbi/minigate
@@ -188,6 +198,17 @@ fi
 if [ -d "$D/root/www/luci-static/resources/minigate" ]; then
     mkdir -p /www/luci-static/resources/minigate
     cp -R "$D"/root/www/luci-static/resources/minigate/. /www/luci-static/resources/minigate/
+    if command -v gzip >/dev/null 2>&1; then
+        for f in minigate.css minigate.js; do
+            if [ -f "/www/luci-static/resources/minigate/$f" ]; then
+                if gzip -9 -c "/www/luci-static/resources/minigate/$f" > "/www/luci-static/resources/minigate/${f}.gz" 2>/dev/null; then
+                    chmod 644 "/www/luci-static/resources/minigate/${f}.gz" 2>/dev/null || true
+                else
+                    rm -f "/www/luci-static/resources/minigate/${f}.gz"
+                fi
+            fi
+        done
+    fi
 fi
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null
 /etc/init.d/minigate enable 2>/dev/null

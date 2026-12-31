@@ -1,0 +1,127 @@
+#!/bin/sh
+# MiniGate DDNS 接口变更事件触发（netifd hotplug）
+# 仅响应 ifup / ifupdate 且匹配已启用 DDNS 节的监听接口，15 秒防抖，关闭多余 fd 后台触发，绝不阻塞 netifd。
+
+_minigate_ddns_hotplug() {
+    case "${ACTION:-}" in
+        ifup|ifupdate) ;;
+        *) return 0 ;;
+    esac
+    [ -n "${INTERFACE:-}" ] || return 0
+
+    local ddns_script="${MINIGATE_DDNS_SCRIPT:-/usr/lib/minigate/ddns.sh}"
+    [ -r "$ddns_script" ] || return 0
+
+    [ "$(uci -q get minigate.global.enabled 2>/dev/null)" = "1" ] || return 0
+
+    # 单次 uci show 检查触发接口是否匹配任一已启用 ddns 节的 ip4_interface / ip6_interface / ip6_lan_iface
+    local matched
+    matched=$(uci -q -X show minigate 2>/dev/null | awk -v iface="$INTERFACE" -v sq="'" '
+        function unquote(v,   pat, pos, out) {
+            if (length(v) >= 2 && substr(v, 1, 1) == sq && substr(v, length(v), 1) == sq) {
+                v = substr(v, 2, length(v) - 2)
+                pat = sq "\\" sq sq
+                out = ""
+                while ((pos = index(v, pat)) > 0) {
+                    out = out substr(v, 1, pos - 1) sq
+                    v = substr(v, pos + 4)
+                }
+                v = out v
+            }
+            return v
+        }
+        {
+            eq = index($0, "=")
+            if (eq <= 1) next
+            lhs = substr($0, 1, eq - 1)
+            val = unquote(substr($0, eq + 1))
+            n = split(lhs, p, ".")
+            if (p[1] != "minigate") next
+            if (n == 2 && val == "ddns") {
+                is_ddns[p[2]] = 1
+            } else if (n == 3) {
+                opt[p[2], p[3]] = val
+            }
+        }
+        END {
+            for (sec in is_ddns) {
+                if (opt[sec, "enabled"] != "1") continue
+
+                # 显式配置的接口直接匹配
+                if (opt[sec, "ip4_interface"] == iface || opt[sec, "ip6_interface"] == iface || opt[sec, "ip6_lan_iface"] == iface) {
+                    print "1"; exit 0
+                }
+                if (opt[sec, "interface"] == iface || opt[sec, "interface6"] == iface) {
+                    print "1"; exit 0
+                }
+
+                # 未显式配置时按记录类型应用与 ddns.sh 一致的默认接口
+                rt = tolower(opt[sec, "record_type"])
+                if (rt == "") {
+                    iv = tolower(opt[sec, "ip_version"])
+                    if (iv == "ipv6") rt = "aaaa"
+                    else if (iv == "dual") rt = "dual"
+                    else rt = "a"
+                }
+                if (rt == "a" || rt == "dual") {
+                    i4 = opt[sec, "ip4_interface"]
+                    if (i4 == "") i4 = opt[sec, "interface"]
+                    if (i4 == "") i4 = "wan"
+                    if (i4 == iface) { print "1"; exit 0 }
+                }
+                if (rt == "aaaa" || rt == "dual") {
+                    i6 = opt[sec, "ip6_interface"]
+                    if (i6 == "") i6 = opt[sec, "interface6"]
+                    if (i6 == "") i6 = "wan6"
+                    if (i6 == iface) { print "1"; exit 0 }
+
+                    s6 = opt[sec, "ip6_source"]
+                    if (s6 == "") s6 = opt[sec, "ip_source"]
+                    if (s6 == "lan_suffix") {
+                        il6 = opt[sec, "ip6_lan_iface"]
+                        if (il6 == "") il6 = "lan"
+                        if (il6 == iface) { print "1"; exit 0 }
+                    }
+                }
+            }
+        }
+    ')
+    [ "$matched" = "1" ] || return 0
+
+    local state_dir="${MINIGATE_DDNS_STATE_DIR:-/var/run/minigate/ddns}"
+    local ts_file="${state_dir}/hotplug.ts"
+    local debounce="${MINIGATE_DDNS_HOTPLUG_DEBOUNCE:-15}"
+    local now last
+    case "$debounce" in ''|*[!0-9]*) debounce=15 ;; esac
+    now=$(date +%s)
+    if [ -f "$ts_file" ]; then
+        read -r last < "$ts_file" 2>/dev/null || last=0
+        case "$last" in ''|*[!0-9]*) last=0 ;; esac
+        if [ "$now" -ge "$last" ] && [ $((now - last)) -lt "$debounce" ]; then
+            return 0
+        fi
+    fi
+
+    mkdir -p "$state_dir" 2>/dev/null || true
+    if printf '%s\n' "$now" > "${ts_file}.tmp.$$" 2>/dev/null; then
+        mv -f "${ts_file}.tmp.$$" "$ts_file" 2>/dev/null || true
+    else
+        printf '%s\n' "$now" > "$ts_file" 2>/dev/null || true
+    fi
+
+    # 关闭所有多余文件描述符并在后台触发，确保绝不持有 netifd 管道或锁
+    (
+        if [ -d /proc/self/fd ]; then
+            for _fd in /proc/self/fd/*; do
+                _fd="${_fd##*/}"
+                case "$_fd" in
+                    0|1|2|*[!0-9]*) continue ;;
+                esac
+                eval "exec ${_fd}>&-" 2>/dev/null || true
+            done
+        fi
+        exec env MINIGATE_DDNS_HOTPLUG=1 /bin/sh "$ddns_script" run
+    ) </dev/null >/dev/null 2>&1 &
+}
+
+_minigate_ddns_hotplug

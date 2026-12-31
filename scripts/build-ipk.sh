@@ -50,6 +50,17 @@ if [ -d "$ROOT_DIR/luasrc/view/minigate" ]; then
 fi
 if [ -d "$ROOT_DIR/root/www/luci-static/resources/minigate" ]; then
 	cp -R "$ROOT_DIR"/root/www/luci-static/resources/minigate/. "$DATA_DIR/www/luci-static/resources/minigate/"
+	if command -v gzip >/dev/null 2>&1; then
+		for f in minigate.css minigate.js; do
+			if [ -f "$DATA_DIR/www/luci-static/resources/minigate/$f" ]; then
+				if gzip -9 -c "$DATA_DIR/www/luci-static/resources/minigate/$f" > "$DATA_DIR/www/luci-static/resources/minigate/${f}.gz"; then
+					chmod 0644 "$DATA_DIR/www/luci-static/resources/minigate/${f}.gz"
+				else
+					rm -f "$DATA_DIR/www/luci-static/resources/minigate/${f}.gz"
+				fi
+			fi
+		done
+	fi
 fi
 install -m 0755 "$ROOT_DIR"/root/usr/lib/minigate/*.sh "$DATA_DIR/usr/lib/minigate/"
 if [ -d "$ROOT_DIR/root/usr/lib/minigate/providers" ]; then
@@ -61,6 +72,10 @@ cp -R "$ROOT_DIR/root/usr/lib/minigate/geo" "$DATA_DIR/usr/lib/minigate/"
 install -m 0644 "$ROOT_DIR/root/lib/upgrade/keep.d/minigate" "$DATA_DIR/lib/upgrade/keep.d/minigate"
 install -m 0600 "$ROOT_DIR/root/etc/config/minigate" "$DATA_DIR/etc/config/minigate"
 install -m 0755 "$ROOT_DIR/root/etc/init.d/minigate" "$DATA_DIR/etc/init.d/minigate"
+if [ -f "$ROOT_DIR/root/etc/hotplug.d/iface/99-minigate-ddns" ]; then
+	mkdir -p "$DATA_DIR/etc/hotplug.d/iface"
+	install -m 0755 "$ROOT_DIR/root/etc/hotplug.d/iface/99-minigate-ddns" "$DATA_DIR/etc/hotplug.d/iface/99-minigate-ddns"
+fi
 install -m 0644 "$ROOT_DIR/root/usr/share/nftables.d/table-pre/20-minigate-login-guard.nft" "$DATA_DIR/usr/share/nftables.d/table-pre/"
 install -m 0644 "$ROOT_DIR/root/usr/share/nftables.d/chain-pre/input/20-minigate-login-guard.nft" "$DATA_DIR/usr/share/nftables.d/chain-pre/input/"
 chmod 0700 "$DATA_DIR/etc/minigate" "$DATA_DIR/etc/minigate/certs" "$DATA_DIR/etc/minigate/acme"
@@ -99,11 +114,13 @@ cat > "$CONTROL_DIR/postinst" <<'EOF'
 	chmod +x /etc/init.d/minigate
 	chmod +x /usr/lib/minigate/*.sh 2>/dev/null || true
 	[ -d /usr/lib/minigate/providers ] && chmod +x /usr/lib/minigate/providers/*.sh 2>/dev/null || true
+	[ -f /etc/hotplug.d/iface/99-minigate-ddns ] && chmod +x /etc/hotplug.d/iface/99-minigate-ddns 2>/dev/null || true
 	[ -f /etc/config/minigate ] && chmod 600 /etc/config/minigate
 	for d in /etc/minigate /etc/minigate/certs /etc/minigate/acme; do
 		[ -d "$d" ] && chmod 700 "$d"
 	done
 	[ -x /usr/lib/minigate/migrate.sh ] && /bin/sh /usr/lib/minigate/migrate.sh || true
+	[ -d /etc/minigate/acme/data/dnsapi ] && [ -f /usr/lib/minigate/acme.sh ] && /bin/sh /usr/lib/minigate/acme.sh prune >/dev/null 2>&1 || true
 	/etc/init.d/minigate enable
 	echo "MiniGate installed. Configure at: LuCI -> Services -> MiniGate"
 }
