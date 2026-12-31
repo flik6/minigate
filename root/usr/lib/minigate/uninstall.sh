@@ -160,6 +160,7 @@ remove_firewall_state() {
     remove_nft_rule_for_set login_banned_v4
     remove_nft_rule_for_set login_banned_v6
     remove_nft_rule_for_set minigate_blocked
+    command -v nft >/dev/null 2>&1 && nft delete table inet minigate_pf 2>/dev/null || true
     if command -v iptables >/dev/null 2>&1; then
         while iptables -D INPUT -m set --match-set minigate_blocked src -j DROP >/dev/null 2>&1; do :; done
     fi

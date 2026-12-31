@@ -10,6 +10,7 @@ local C = {
     CERT_STATE_DIR = "/var/run/minigate/certs",
     ACME_STATE_FILE = "/var/run/minigate/acme.state",
     PROXY_STATUS_FILE = "/var/run/minigate/proxy.status",
+    PF_STATE_FILE = "/var/run/minigate/pf.state",
     CERTS_CACHE_FILE = "/var/run/minigate/certs.cache",
     LAN_DOMAINS_FILE = "/var/run/minigate/lan_domains.list",
     LAN_HOSTS_FILE = "/tmp/hosts/minigate-lan",
@@ -4121,18 +4122,79 @@ local function valid_pf_timeout(raw, default_val)
     return tostring(math.floor(n)) .. unit
 end
 
+local PF_OFFLOAD_VALID = {hw = true, sw = true, kernel = true, none = true}
+local PF_OFFLOAD_RANK = {hw = 3, sw = 2, kernel = 1, none = 0}
+local PF_ENGINE_VALID = {hybrid = true, kernel = true, stream = true}
+
+local function parse_pf_state(path)
+    local entries = {}
+    local header_offload = nil
+    local best_offload = "none"
+    local fh = io.open(path or C.PF_STATE_FILE, "r")
+    if not fh then
+        return entries, "none"
+    end
+    for raw in fh:lines() do
+        local line = (raw or ""):gsub("\r$", "")
+        if line ~= "" then
+            if line:sub(1, 1) == "#" then
+                local off = line:match("^#offload=([%w_]+)%s*$")
+                if off and PF_OFFLOAD_VALID[off] then
+                    header_offload = off
+                end
+            else
+                local id, eng, off, note = line:match("^([^\t]+)\t([^\t]*)\t([^\t]*)\t(.*)$")
+                if not id then
+                    id, eng, off = line:match("^([^\t]+)\t([^\t]*)\t([^\t]*)$")
+                    note = ""
+                end
+                if id then
+                    id = H.trim(id)
+                    eng = H.trim(eng or "")
+                    off = H.trim(off or "")
+                    if not PF_ENGINE_VALID[eng] then eng = "" end
+                    if not PF_OFFLOAD_VALID[off] then off = "none" end
+                    entries[id] = {
+                        engine = eng,
+                        offload = off,
+                        note = H.trim(note or "")
+                    }
+                    if (PF_OFFLOAD_RANK[off] or 0) > (PF_OFFLOAD_RANK[best_offload] or 0) then
+                        best_offload = off
+                    end
+                end
+            end
+        end
+    end
+    fh:close()
+    return entries, header_offload or best_offload
+end
+
 function action_pf_list()
     local fs = require "nixio.fs"
     local uci = U.cursor()
     local nginx_running = is_nginx_running()
     local stream_module_ok = (fs.access("/usr/lib/nginx/modules/ngx_stream_module.so") and true)
         or (H.safe_exec("nginx -V 2>&1"):find("--with-stream", 1, true) ~= nil)
+    local nft_available = (fs.access("/usr/sbin/nft") and true)
+        or (fs.access("/sbin/nft") and true)
+        or (H.trim(H.safe_exec("command -v nft 2>/dev/null")) ~= "")
     local ipv6_listen = uci:get("minigate", "global", "ipv6_listen") or "0"
     local pstate = read_state(C.PROXY_STATUS_FILE) or {}
+    local pf_entries, hw_offload_status = parse_pf_state(C.PF_STATE_FILE)
 
     local forwards = {}
     uci:foreach("minigate", "port_forward", function(s)
         local id = s[".name"]
+        local fmode = s.forward_mode or "auto"
+        if fmode ~= "auto" and fmode ~= "kernel" and fmode ~= "stream" then
+            fmode = "auto"
+        end
+        local hw_offload = (s.hw_offload == "0") and "0" or "1"
+        local st = pf_entries[id]
+        local runtime_engine = (st and st.engine ~= "") and st.engine or ""
+        local runtime_offload = (st and st.offload) or "none"
+        local runtime_note = (st and st.note) or ""
         forwards[#forwards + 1] = {
             id = id,
             enabled = (s.enabled == "1") and "1" or "0",
@@ -4142,6 +4204,11 @@ function action_pf_list()
             ipv6_listen = s.ipv6_listen or "inherit",
             target_addr = s.target_addr or "",
             target_port = tostring(s.target_port or ""),
+            forward_mode = fmode,
+            hw_offload = hw_offload,
+            runtime_engine = runtime_engine,
+            runtime_offload = runtime_offload,
+            runtime_note = runtime_note,
             proxy_protocol = (s.proxy_protocol == "1") and "1" or "0",
             connect_timeout = s.connect_timeout or "10s",
             idle_timeout = s.idle_timeout or "300s",
@@ -4156,6 +4223,8 @@ function action_pf_list()
         success = true,
         nginx_running = nginx_running,
         stream_module_ok = stream_module_ok and true or false,
+        nft_available = nft_available and true or false,
+        hw_offload_status = hw_offload_status,
         ipv6_listen = ipv6_listen,
         warnings = pstate.warnings or {},
         forwards = forwards
@@ -4201,6 +4270,24 @@ function action_pf_save()
     if ipv6_listen == "" then ipv6_listen = "inherit" end
     if ipv6_listen ~= "inherit" and ipv6_listen ~= "1" and ipv6_listen ~= "0" then
         bad_request("IPv6 监听策略无效（仅支持 inherit / 1 / 0）")
+        return
+    end
+
+    local forward_mode = H.trim(p.forward_mode == nil and "auto" or tostring(p.forward_mode)):lower()
+    if forward_mode == "" then forward_mode = "auto" end
+    if forward_mode ~= "auto" and forward_mode ~= "kernel" and forward_mode ~= "stream" then
+        bad_request("转发模式无效（仅支持 auto / kernel / stream）")
+        return
+    end
+
+    local hwo_raw = p.hw_offload
+    local hw_offload = "1"
+    if hwo_raw == nil or hwo_raw == "" or hwo_raw == 1 or hwo_raw == "1" or hwo_raw == true then
+        hw_offload = "1"
+    elseif hwo_raw == 0 or hwo_raw == "0" or hwo_raw == false then
+        hw_offload = "0"
+    else
+        bad_request("硬件加速开关参数无效（仅支持 0 或 1）")
         return
     end
 
@@ -4276,6 +4363,8 @@ function action_pf_save()
     uci:set("minigate", id, "ipv6_listen", ipv6_listen)
     uci:set("minigate", id, "target_addr", taddr)
     uci:set("minigate", id, "target_port", tport)
+    uci:set("minigate", id, "forward_mode", forward_mode)
+    uci:set("minigate", id, "hw_offload", hw_offload)
     uci:set("minigate", id, "proxy_protocol", proxy_protocol)
     uci:set("minigate", id, "connect_timeout", connect_timeout)
     uci:set("minigate", id, "idle_timeout", idle_timeout)

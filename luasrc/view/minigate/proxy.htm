@@ -475,6 +475,9 @@
         <span id="mg-proxy-status-badge" class="mg-badge is-muted">
           <span class="mg-dot is-muted"></span>正在加载...
         </span>
+        <span id="mg-pf-accel-badge" class="mg-badge is-muted" hidden>
+          <span class="mg-dot is-muted"></span>加速引擎检测中...
+        </span>
         <span id="mg-pf-stream-badge" class="mg-badge is-muted" hidden>
           <span class="mg-dot is-muted"></span>stream 模块检查中...
         </span>
@@ -3267,6 +3270,8 @@
     loaded: false,
     nginxRunning: false,
     streamModuleOk: true,
+    nftAvailable: false,
+    hwOffloadStatus: 'none',
     ipv6Listen: 0,
     warnings: [],
     forwards: [],
@@ -3284,6 +3289,13 @@
     const ipv6Listen = (ip6Raw === '0' || ip6Raw === '1' || ip6Raw === 'inherit') ? ip6Raw : 'inherit';
     const accRaw = String(f.access_mode || 'public').toLowerCase();
     const accessMode = (accRaw === 'lan_only' || accRaw === 'allow_list') ? accRaw : 'public';
+    const fmRaw = String(f.forward_mode || 'auto').toLowerCase();
+    const forwardMode = (fmRaw === 'kernel' || fmRaw === 'stream') ? fmRaw : 'auto';
+    const hwOffload = f.hw_offload === undefined ? 1 : (toBool(f.hw_offload) ? 1 : 0);
+    const rtEngineRaw = String(f.runtime_engine || '').toLowerCase();
+    const runtimeEngine = (rtEngineRaw === 'hybrid' || rtEngineRaw === 'kernel' || rtEngineRaw === 'stream') ? rtEngineRaw : '';
+    const rtOffloadRaw = String(f.runtime_offload || '').toLowerCase();
+    const runtimeOffload = (rtOffloadRaw === 'hw' || rtOffloadRaw === 'sw' || rtOffloadRaw === 'kernel' || rtOffloadRaw === 'none') ? rtOffloadRaw : '';
 
     return {
       id: String(f.id || ''),
@@ -3294,6 +3306,11 @@
       ipv6_listen: ipv6Listen,
       target_addr: String(f.target_addr || ''),
       target_port: toInt(f.target_port, 0),
+      forward_mode: forwardMode,
+      hw_offload: hwOffload,
+      runtime_engine: runtimeEngine,
+      runtime_offload: runtimeOffload,
+      runtime_note: String(f.runtime_note || ''),
       proxy_protocol: toBool(f.proxy_protocol) ? 1 : 0,
       connect_timeout: String(f.connect_timeout || '10s'),
       idle_timeout: String(f.idle_timeout || '300s'),
@@ -3349,6 +3366,7 @@
     const btnGlobal = document.getElementById('mg-btn-global');
     const sumHttp = document.getElementById('mg-proxy-summary');
     const sumPf = document.getElementById('mg-pf-summary');
+    const accelBadge = document.getElementById('mg-pf-accel-badge');
     const streamBadge = document.getElementById('mg-pf-stream-badge');
 
     if (btnAddHttp) btnAddHttp.hidden = next !== 'http';
@@ -3356,6 +3374,7 @@
     if (btnGlobal) btnGlobal.hidden = next !== 'http';
     if (sumHttp) sumHttp.hidden = next !== 'http';
     if (sumPf) sumPf.hidden = next !== 'forward';
+    if (accelBadge) accelBadge.hidden = next !== 'forward';
     if (streamBadge) streamBadge.hidden = next !== 'forward';
 
     if (updateUrl && typeof window.history !== 'undefined' && typeof window.history.replaceState === 'function') {
@@ -3397,6 +3416,9 @@
     pfState.loaded = true;
     pfState.nginxRunning = toBool(res.nginx_running);
     pfState.streamModuleOk = res.stream_module_ok === undefined ? true : toBool(res.stream_module_ok);
+    pfState.nftAvailable = toBool(res.nft_available);
+    const hwStat = String(res.hw_offload_status || 'none').toLowerCase();
+    pfState.hwOffloadStatus = (hwStat === 'hw' || hwStat === 'sw' || hwStat === 'kernel') ? hwStat : 'none';
     pfState.ipv6Listen = toBool(res.ipv6_listen) ? 1 : 0;
     pfState.warnings = MG.list(res.warnings);
     pfState.forwards = MG.list(res.forwards).map(normalizeForward);
@@ -3490,6 +3512,33 @@
         }
       }
 
+      const accelBadge = document.getElementById('mg-pf-accel-badge');
+      if (accelBadge) {
+        if (!pfState.loaded) {
+          accelBadge.className = 'mg-badge is-muted';
+          accelBadge.innerHTML = '<span class="mg-dot is-muted"></span>加速引擎检测中...';
+          accelBadge.title = '';
+        } else if (pfState.nftAvailable && pfState.hwOffloadStatus === 'hw') {
+          accelBadge.className = 'mg-badge is-ok';
+          accelBadge.innerHTML = '<span class="mg-dot is-ok"></span>⚡ 硬件加速已开启（不影响上外网）';
+          accelBadge.title = '端口转发流量已启用独立硬件卸载，不改动全局网络开关，不影响上外网插件';
+        } else if (pfState.nftAvailable && pfState.hwOffloadStatus === 'sw') {
+          accelBadge.className = 'mg-badge is-info';
+          accelBadge.innerHTML = '<span class="mg-dot is-info"></span>⚡ 内核高速转发已开启';
+          accelBadge.title = '端口转发流量已启用内核软件高速转发通道';
+        } else if (pfState.nftAvailable && pfState.hwOffloadStatus === 'kernel') {
+          accelBadge.className = 'mg-badge is-info';
+          accelBadge.innerHTML = '<span class="mg-dot is-info"></span>⚡ 防火墙内核转发';
+          accelBadge.title = '端口转发流量由路由器防火墙内核直接转发';
+        } else {
+          accelBadge.className = 'mg-badge is-muted';
+          accelBadge.innerHTML = '<span class="mg-dot is-muted"></span>🔄 兼容模式 (Nginx)';
+          accelBadge.title = pfState.nftAvailable
+            ? '当前生效规则均运行在 Nginx 兼容模式'
+            : '当前路由器未检测到 nftables，自动使用 Nginx 兼容模式转发';
+        }
+      }
+
       const streamBadge = document.getElementById('mg-pf-stream-badge');
       if (streamBadge) {
         if (!pfState.loaded) {
@@ -3518,7 +3567,7 @@
       }
       const hints = [];
       if (pfState.ipv6Listen || state.global.ipv6_listen) hints.push('全局 IPv6 监听');
-      hints.push('Nginx Stream L4 转发');
+      hints.push(pfState.nftAvailable ? '智能加速转发（内核 / Nginx）' : '兼容模式转发 (Nginx)');
 
       summary.innerHTML =
         `<span class="mg-proxy-meta-item">生效转发 <strong>${enabledList.length}</strong> / ${pfState.forwards.length}</span>` +
@@ -3531,11 +3580,14 @@
     if (streamAlert) {
       if (pfState.loaded && !pfState.streamModuleOk) {
         streamAlert.hidden = false;
+        const streamTip = pfState.nftAvailable
+          ? '纯内核转发可正常使用；若需使用「兼容模式」、域名目标或 6转4 / 4转6 自动兼容，请先在路由器终端执行 <code>opkg update && opkg install nginx-mod-stream</code>（或 <code>apk add nginx-mod-stream</code>）后点击右上角「重载」。'
+          : 'TCP / UDP 端口转发在兼容模式下依赖 Nginx Stream 动态模块，请先在路由器终端执行 <code>opkg update && opkg install nginx-mod-stream</code>（或 <code>apk add nginx-mod-stream</code>）后点击右上角「重载」。';
         streamAlert.innerHTML =
           `<div class="mg-alert is-err" role="alert">` +
             `<div class="mg-alert-body">` +
               `<div class="mg-alert-title">未检测到 nginx-mod-stream 模块</div>` +
-              `<div class="mg-small mg-soft">TCP / UDP 端口转发依赖 Nginx Stream 动态模块，请先在路由器终端执行 <code>opkg update && opkg install nginx-mod-stream</code>（或 <code>apk add nginx-mod-stream</code>）后点击右上角「重载」。</div>` +
+              `<div class="mg-small mg-soft">${streamTip}</div>` +
             `</div>` +
           `</div>`;
       } else {
@@ -3682,6 +3734,48 @@
     return badges.join('');
   }
 
+  function renderPfEngineBadge(pf) {
+    const engine = pf.runtime_engine;
+    const offload = pf.runtime_offload;
+    const note = pf.runtime_note || '';
+    const isIpv6Target = pf.target_addr && pf.target_addr.includes(':');
+    const crossTag = note.includes('4转6') || note.includes('4 转 6')
+      ? '4转6'
+      : (note.includes('6转4') || note.includes('6 转 4')
+        ? '6转4'
+        : (isIpv6Target ? '4转6' : '6转4'));
+
+    if (engine === 'hybrid') {
+      if (offload === 'hw') {
+        const tip = note || `同栈流量走硬件加速，跨栈流量自动通过兼容模式实现 ${crossTag}`;
+        return `<span class="mg-tag-micro is-ok" title="${MG.esc(tip)}">⚡ 硬件加速 + ${crossTag}</span>`;
+      }
+      const tip = note || `同栈流量走内核加速，跨栈流量自动通过兼容模式实现 ${crossTag}`;
+      return `<span class="mg-tag-micro is-info" title="${MG.esc(tip)}">⚡ 内核加速 + ${crossTag}</span>`;
+    }
+    if (engine === 'kernel') {
+      if (offload === 'hw') {
+        const tip = note || '由路由器防火墙内核直接转发，并已开启独立硬件加速';
+        return `<span class="mg-tag-micro is-ok" title="${MG.esc(tip)}">⚡ 硬件加速</span>`;
+      }
+      const tip = note || '由路由器防火墙内核直接转发，省 CPU 且保留真实 IP';
+      return `<span class="mg-tag-micro is-info" title="${MG.esc(tip)}">⚡ 内核加速</span>`;
+    }
+    if (engine === 'stream') {
+      const tip = note || '由 Nginx 兼容模式转发';
+      return `<span class="mg-tag-micro" title="${MG.esc(tip)}">🔄 兼容模式</span>`;
+    }
+
+    const idleTip = pf.enabled ? '等待应用生效' : '规则已停用';
+    if (pf.forward_mode === 'stream') {
+      return `<span class="mg-tag-micro" title="${idleTip}">🔄 兼容模式</span>`;
+    }
+    if (pf.forward_mode === 'kernel') {
+      return `<span class="mg-tag-micro" title="${idleTip}">⚡ 纯内核加速</span>`;
+    }
+    return `<span class="mg-tag-micro" title="${idleTip}">⚡ 智能加速</span>`;
+  }
+
   function renderPfRow(pf, diag) {
     const issues = diag.issuesByPf[pf.id] || [];
     const hasErr = issues.some(i => i.level === 'error');
@@ -3725,6 +3819,7 @@
         `<td data-label="协议">` +
           `<div class="mg-pf-proto-cell">` +
             `<span class="mg-badge ${protoCls}">${MG.esc(pfProtoLabel(pf.protocol))}</span>` +
+            renderPfEngineBadge(pf) +
             (pf.proxy_protocol && canProbe ? `<span class="mg-tag-micro is-accent" title="已开启 PROXY Protocol">PP</span>` : '') +
           `</div>` +
         `</td>` +
@@ -3776,7 +3871,7 @@
           `<div class="mg-empty">` +
             `<div class="mg-empty-icon">⇆</div>` +
             `<div class="mg-empty-title">还没有配置 TCP / UDP 端口转发</div>` +
-            `<div class="mg-empty-desc">通过 Nginx Stream 模块直接转发内网 SSH、RDP、数据库、游戏服务器、WireGuard 等任意 TCP/UDP 端口，支持 IPv6 双栈与 IP 访问控制。</div>` +
+            `<div class="mg-empty-desc">将内网 SSH、远程桌面、数据库、游戏服务器、WireGuard 等 TCP/UDP 端口转发到外网，优先走硬件/内核加速，支持 IPv6 双栈（6转4 / 4转6）与 IP 访问控制。</div>` +
             `<div class="mg-empty-actions">` +
               `<button type="button" class="mg-btn mg-btn-primary" id="mg-pf-empty-add">+ 添加端口转发</button>` +
             `</div>` +
@@ -3916,7 +4011,7 @@
     const label = pf.name || (pfProtoLabel(pf.protocol) + ' :' + pf.listen_port);
     const ok = await MG.confirm({
       title: '删除端口转发规则',
-      message: `确定要删除端口转发「${label}」（${pfProtoLabel(pf.protocol)} :${pf.listen_port} → ${formatHost(pf.target_addr)}:${pf.target_port}）吗？\n删除后将立即移除对应 Stream 配置并重载 Nginx。`,
+      message: `确定要删除端口转发「${label}」（${pfProtoLabel(pf.protocol)} :${pf.listen_port} → ${formatHost(pf.target_addr)}:${pf.target_port}）吗？\n删除后将立即移除对应转发规则并重新加载生效。`,
       danger: true,
       confirmText: '确认删除'
     });
@@ -3930,6 +4025,12 @@
     await loadPfList(true);
   }
 
+  const PF_FORWARD_MODE_HINTS = {
+    auto: '优先走路由器硬件/内核转发（快、省 CPU、保留真实 IP），支持 6 转 4 与 4 转 6 自动兼容，遇到不支持的情况自动回退，不影响上外网。',
+    kernel: '仅走防火墙内核转发，不占用额外进程内存。',
+    stream: '统一由 Nginx 转发（适合填域名目标或需要 Proxy Protocol 时）。'
+  };
+
   function openPfModal(rawPf, isClone) {
     const isNew = !rawPf || !rawPf.id || !!isClone;
     const base = normalizeForward(Object.assign({
@@ -3940,6 +4041,8 @@
       ipv6_listen: 'inherit',
       target_addr: '',
       target_port: '',
+      forward_mode: 'auto',
+      hw_offload: 1,
       proxy_protocol: 0,
       connect_timeout: '10s',
       idle_timeout: '300s',
@@ -3952,6 +4055,7 @@
     let currentProto = base.protocol;
     let currentIpv6 = base.ipv6_listen;
     let currentAccess = base.access_mode;
+    let currentForwardMode = base.forward_mode;
 
     const lanDatalistHtml = state.lanHosts.length
       ? `<datalist id="pf-lan-hosts-list">` +
@@ -4005,6 +4109,25 @@
             `<div id="pf-probe-result" class="mg-hint" style="margin-top:2px"></div>` +
           `</div>` +
 
+          `<div class="mg-field is-full">` +
+            `<label class="mg-label">转发模式</label>` +
+            `<div class="mg-segmented" id="pf-fm-seg">` +
+              `<button type="button" class="mg-seg-btn${currentForwardMode === 'auto' ? ' is-active' : ''}" data-pf-fm="auto">智能加速（推荐）</button>` +
+              `<button type="button" class="mg-seg-btn${currentForwardMode === 'kernel' ? ' is-active' : ''}" data-pf-fm="kernel">纯内核加速</button>` +
+              `<button type="button" class="mg-seg-btn${currentForwardMode === 'stream' ? ' is-active' : ''}" data-pf-fm="stream">兼容模式</button>` +
+            `</div>` +
+            `<div class="mg-hint" id="pf-fm-hint">${MG.esc(PF_FORWARD_MODE_HINTS[currentForwardMode] || PF_FORWARD_MODE_HINTS.auto)}</div>` +
+          `</div>` +
+
+          `<div class="mg-field is-full" id="pf-hw-offload-wrap"${currentForwardMode === 'stream' ? ' hidden' : ''}>` +
+            `<label class="mg-switch">` +
+              `<input type="checkbox" id="pf-hw-offload"${base.hw_offload ? ' checked' : ''} />` +
+              `<span class="mg-switch-track"></span>` +
+              `<span class="mg-switch-label">单独开启硬件加速</span>` +
+            `</label>` +
+            `<div class="mg-hint">只给端口转发流量加速，不动路由器全局开关，不影响 HomeProxy 等上外网插件。</div>` +
+          `</div>` +
+
           `<div class="mg-field">` +
             `<label class="mg-label">IPv6 监听</label>` +
             `<div class="mg-segmented" id="pf-ipv6-seg">` +
@@ -4026,7 +4149,7 @@
           `<div class="mg-field is-full" id="pf-allow-ip-wrap"${currentAccess === 'allow_list' ? '' : ' hidden'}>` +
             `<label class="mg-label">IP / CIDR 白名单 <span class="is-req">*</span></label>` +
             `<textarea id="pf-allow-ip" class="mg-textarea mg-mono" rows="2" placeholder="每行或用逗号分隔，例如 192.168.1.0/24, 10.0.0.5, 2001:db8::/32">${MG.esc(base.allow_ip.join('\n'))}</textarea>` +
-            `<div class="mg-hint">仅允许列出的 IP / 网段连接此端口，其余连接将被 Nginx 直接拒绝。</div>` +
+            `<div class="mg-hint">仅允许列出的 IP / 网段连接此端口，其余连接将被直接拒绝。</div>` +
           `</div>` +
 
           `<div class="mg-field is-full" id="pf-deny-ip-wrap"${currentAccess === 'public' ? '' : ' hidden'}>` +
@@ -4070,7 +4193,7 @@
     const modalInst = MG.modal({
       size: 'md',
       title: isClone ? '克隆端口转发规则' : (isNew ? '添加端口转发' : '编辑端口转发'),
-      subtitle: '配置 Nginx Stream TCP/UDP 四层端口转发，保存后立即校验并重载生效',
+      subtitle: '配置 TCP / UDP 端口转发，默认优先走硬件/内核加速并自动兼容 6转4 / 4转6，保存后立即生效',
       preview: '正在生成转发流向预览...',
       body: bodyHtml,
       status: '',
@@ -4090,11 +4213,18 @@
       const tPort = modalInst.q('#pf-target-port').value.trim() || '<端口>';
       const ip6On = currentIpv6 === '1' || (currentIpv6 === 'inherit' && !!(pfState.ipv6Listen || state.global.ipv6_listen));
       const ip6Tag = ip6On ? ` <span class="mg-tag-micro is-info">IPv6</span>` : '';
+      const hwOn = !!(modalInst.q('#pf-hw-offload') && modalInst.q('#pf-hw-offload').checked);
+      const modeTag = currentForwardMode === 'stream'
+        ? ` <span class="mg-tag-micro">🔄 兼容模式</span>`
+        : (currentForwardMode === 'kernel'
+          ? ` <span class="mg-tag-micro ${hwOn ? 'is-ok' : 'is-info'}">⚡ 纯内核${hwOn ? '·硬件加速' : ''}</span>`
+          : ` <span class="mg-tag-micro ${hwOn ? 'is-ok' : 'is-info'}">⚡ 智能加速</span>`);
       modalInst.setPreview(
         `<span class="mg-bold">${MG.esc(pfProtoLabel(currentProto))} :${MG.esc(lp)}</span>` +
         `<span class="mg-proxy-preview-arrow">→</span>` +
         `<span>${MG.esc(tAddr)}:${MG.esc(tPort)}</span>` +
-        ip6Tag
+        ip6Tag +
+        modeTag
       );
     }
 
@@ -4114,6 +4244,17 @@
       const probeBtn = modalInst.q('#pf-probe-btn');
       if (probeBtn) {
         probeBtn.title = isUdp ? '连通性测试基于 TCP 握手，纯 UDP 服务可能显示不可达' : '测试目标主机 TCP 端口连通性';
+      }
+    }
+
+    function syncForwardModeUi() {
+      const hintEl = modalInst.q('#pf-fm-hint');
+      if (hintEl) {
+        hintEl.textContent = PF_FORWARD_MODE_HINTS[currentForwardMode] || PF_FORWARD_MODE_HINTS.auto;
+      }
+      const hwWrap = modalInst.q('#pf-hw-offload-wrap');
+      if (hwWrap) {
+        hwWrap.hidden = currentForwardMode === 'stream';
       }
     }
 
@@ -4154,6 +4295,8 @@
         ipv6_listen: currentIpv6,
         target_addr: targetAddr,
         target_port: targetPort,
+        forward_mode: currentForwardMode,
+        hw_offload: inst.q('#pf-hw-offload').checked ? 1 : 0,
         proxy_protocol: currentProto === 'udp' ? 0 : (inst.q('#pf-proxy-protocol').checked ? 1 : 0),
         connect_timeout: inst.q('#pf-connect-timeout').value.trim() || '10s',
         idle_timeout: inst.q('#pf-idle-timeout').value.trim() || '300s',
@@ -4164,7 +4307,7 @@
       };
 
       btn.disabled = true;
-      inst.setStatus('正在保存配置并执行 nginx -t 校验重载...', '');
+      inst.setStatus('正在保存配置并校验生效...', '');
       const res = await MG.post('pf_save', payload);
       btn.disabled = false;
 
@@ -4194,6 +4337,17 @@
         updatePfPreview();
       });
     });
+
+    modalInst.qa('#pf-fm-seg .mg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        currentForwardMode = btn.getAttribute('data-pf-fm');
+        modalInst.qa('#pf-fm-seg .mg-seg-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+        syncForwardModeUi();
+        updatePfPreview();
+      });
+    });
+
+    modalInst.q('#pf-hw-offload').addEventListener('change', updatePfPreview);
 
     modalInst.qa('#pf-ipv6-seg .mg-seg-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -4237,6 +4391,7 @@
     });
 
     syncProtoUi();
+    syncForwardModeUi();
     updatePfPreview();
   }
 
