@@ -1891,6 +1891,12 @@
     };
   }
 
+  function statusDot(level, text) {
+    const lv = ['ok', 'warn', 'err', 'info'].includes(level) ? level : '';
+    const cls = lv ? ' is-' + lv : '';
+    return `<span class="mg-ios-status${cls}"><span class="mg-ios-dot${cls}"></span>${esc(text || '')}</span>`;
+  }
+
   /* ============== 13. Export window.MG ============== */
 
   const MG = {
@@ -1903,6 +1909,7 @@
     post: apiPost,
     list,
     esc,
+    statusDot,
     modal,
     drawer,
     confirm,

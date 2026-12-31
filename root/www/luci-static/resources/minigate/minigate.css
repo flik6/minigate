@@ -2294,3 +2294,568 @@ html[data-mg-theme="dark"] body {
     width: auto;
   }
 }
+
+/* ============== 18. iOS-Inspired Surfaces & Controls (Nginx Gateway) ============== */
+:root {
+  --ios-bg: #f2f2f7;
+  --ios-card: #ffffff;
+  --ios-card-muted: #f7f7fa;
+  --ios-sep: rgba(60, 60, 67, 0.14);
+  --ios-label: #1c1c1e;
+  --ios-secondary: rgba(60, 60, 67, 0.62);
+  --ios-tertiary: rgba(60, 60, 67, 0.32);
+  --ios-fill: rgba(118, 118, 128, 0.12);
+  --ios-fill-2: rgba(118, 118, 128, 0.2);
+  --ios-blue: #007aff;
+  --ios-blue-soft: rgba(0, 122, 255, 0.12);
+  --ios-green: #34c759;
+  --ios-orange: #ff9500;
+  --ios-red: #ff3b30;
+  --ios-gray: #8e8e93;
+  --ios-radius: 14px;
+  --ios-radius-sm: 10px;
+  --ios-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-darkmode="false"]):not([data-theme="light"]):not([data-mg-theme="light"]) {
+    --ios-bg: #000000;
+    --ios-card: #1c1c1e;
+    --ios-card-muted: #2c2c2e;
+    --ios-sep: rgba(84, 84, 88, 0.6);
+    --ios-label: #ffffff;
+    --ios-secondary: rgba(235, 235, 245, 0.6);
+    --ios-tertiary: rgba(235, 235, 245, 0.3);
+    --ios-fill: rgba(118, 118, 128, 0.24);
+    --ios-fill-2: rgba(118, 118, 128, 0.36);
+    --ios-blue: #0a84ff;
+    --ios-blue-soft: rgba(10, 132, 255, 0.2);
+    --ios-green: #30d158;
+    --ios-orange: #ff9f0a;
+    --ios-red: #ff453a;
+    --ios-gray: #8e8e93;
+  }
+}
+:root[data-darkmode="true"],
+:root[data-theme="dark"],
+:root.dark,
+body.dark,
+[data-darkmode="true"],
+[data-theme="dark"],
+html[data-mg-theme="dark"],
+html[data-mg-theme="dark"] body {
+  --ios-bg: #000000;
+  --ios-card: #1c1c1e;
+  --ios-card-muted: #2c2c2e;
+  --ios-sep: rgba(84, 84, 88, 0.6);
+  --ios-label: #ffffff;
+  --ios-secondary: rgba(235, 235, 245, 0.6);
+  --ios-tertiary: rgba(235, 235, 245, 0.3);
+  --ios-fill: rgba(118, 118, 128, 0.24);
+  --ios-fill-2: rgba(118, 118, 128, 0.36);
+  --ios-blue: #0a84ff;
+  --ios-blue-soft: rgba(10, 132, 255, 0.2);
+  --ios-green: #30d158;
+  --ios-orange: #ff9f0a;
+  --ios-red: #ff453a;
+  --ios-gray: #8e8e93;
+}
+html[data-mg-theme="light"],
+html[data-mg-theme="light"] body {
+  --ios-bg: #f2f2f7;
+  --ios-card: #ffffff;
+  --ios-card-muted: #f7f7fa;
+  --ios-sep: rgba(60, 60, 67, 0.14);
+  --ios-label: #1c1c1e;
+  --ios-secondary: rgba(60, 60, 67, 0.62);
+  --ios-tertiary: rgba(60, 60, 67, 0.32);
+  --ios-fill: rgba(118, 118, 128, 0.12);
+  --ios-fill-2: rgba(118, 118, 128, 0.2);
+  --ios-blue: #007aff;
+  --ios-blue-soft: rgba(0, 122, 255, 0.12);
+  --ios-green: #34c759;
+  --ios-orange: #ff9500;
+  --ios-red: #ff3b30;
+  --ios-gray: #8e8e93;
+}
+
+.mg-app.mg-ios {
+  gap: 20px;
+  margin: 4px 0 24px;
+  padding: 20px;
+  border-radius: 22px;
+  background: var(--ios-bg);
+  color: var(--ios-label);
+}
+.mg-ios .mg-ios-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.mg-ios .mg-ios-title {
+  margin: 0;
+  font-size: 28px;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ios-label);
+}
+.mg-ios .mg-ios-subtitle {
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: var(--ios-secondary);
+}
+.mg-ios .mg-ios-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.mg-ios .mg-ios-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mg-ios-btn {
+  appearance: none;
+  border: 0;
+  border-radius: var(--ios-radius-sm);
+  padding: 9px 15px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background 0.15s ease, transform 0.12s ease;
+  white-space: nowrap;
+}
+.mg-ios-btn:active:not(:disabled) { transform: scale(0.98); opacity: 0.85; }
+.mg-ios-btn:disabled { opacity: 0.45; cursor: default; }
+.mg-ios-btn-primary { background: var(--ios-blue); color: #fff; }
+.mg-ios-btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+.mg-ios-btn-secondary { background: var(--ios-fill); color: var(--ios-blue); }
+.mg-ios-btn-secondary:hover:not(:disabled) { background: var(--ios-fill-2); }
+.mg-ios-btn-plain { background: transparent; color: var(--ios-blue); padding: 6px 8px; font-weight: 500; }
+.mg-ios-btn-plain:hover:not(:disabled) { background: var(--ios-fill); }
+.mg-ios-btn-danger { background: transparent; color: var(--ios-red); }
+.mg-ios-btn-danger:hover:not(:disabled) { background: rgba(255, 59, 48, 0.12); }
+
+/* Segmented control */
+.mg-ios-segmented {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--ios-fill);
+}
+.mg-ios-segmented.is-page {
+  width: fit-content;
+  max-width: 100%;
+  margin-bottom: 2px;
+}
+.mg-ios-segmented.is-full { width: 100%; }
+.mg-ios-seg-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ios-secondary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 8px 18px;
+  min-height: 36px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.mg-ios-segmented.is-full .mg-ios-seg-btn { flex: 1 1 0; padding: 8px 8px; }
+.mg-ios-seg-btn.is-active {
+  background: var(--ios-card);
+  color: var(--ios-label);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+}
+.mg-ios-seg-btn:disabled { opacity: 0.4; cursor: default; }
+.mg-ios-seg-count {
+  font-size: 12px;
+  color: var(--ios-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Grouped cards */
+.mg-ios-section { display: flex; flex-direction: column; gap: 8px; }
+.mg-ios-group-title {
+  margin: 0;
+  padding: 0 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ios-secondary);
+}
+.mg-ios-card {
+  background: var(--ios-card);
+  border-radius: var(--ios-radius);
+  box-shadow: var(--ios-shadow);
+  overflow: hidden;
+}
+.mg-ios-card + .mg-ios-card { margin-top: 12px; }
+.mg-ios-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 10px 16px;
+  color: var(--ios-label);
+}
+.mg-ios-row + .mg-ios-row::before,
+.mg-ios-row + .mg-ios-row {
+  border-top: 1px solid var(--ios-sep);
+}
+.mg-ios-row.is-clickable { cursor: pointer; transition: background 0.12s ease; }
+.mg-ios-row.is-clickable:hover { background: var(--ios-fill); }
+.mg-ios-row.is-clickable:active { background: var(--ios-fill-2); }
+.mg-ios-row-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mg-ios-row-title { font-size: 15px; font-weight: 500; color: var(--ios-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-ios-row-sub { font-size: 13px; color: var(--ios-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-ios-row-value { flex: 0 0 auto; max-width: 58%; font-size: 15px; color: var(--ios-secondary); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-ios-chevron { flex: 0 0 auto; color: var(--ios-tertiary); font-size: 16px; line-height: 1; }
+.mg-ios-row.is-danger .mg-ios-row-title { color: var(--ios-red); }
+
+/* Fields */
+.mg-ios-field { display: flex; flex-direction: column; gap: 6px; padding: 12px 16px; }
+.mg-ios-field + .mg-ios-field { border-top: 1px solid var(--ios-sep); }
+.mg-ios-label { font-size: 13px; font-weight: 500; color: var(--ios-secondary); }
+.mg-ios-hint { font-size: 12px; color: var(--ios-secondary); line-height: 1.5; }
+.mg-ios-input,
+.mg-ios-textarea,
+.mg-ios-select {
+  width: 100%;
+  border: 0;
+  border-radius: var(--ios-radius-sm);
+  background: var(--ios-fill);
+  color: var(--ios-label);
+  font: inherit;
+  font-size: 15px;
+  padding: 10px 12px;
+  min-height: 42px;
+  outline: none;
+  transition: box-shadow 0.15s ease, background 0.15s ease;
+}
+.mg-ios-input:focus,
+.mg-ios-textarea:focus,
+.mg-ios-select:focus { box-shadow: 0 0 0 2px var(--ios-blue); background: var(--ios-card); }
+.mg-ios-textarea { min-height: 82px; resize: vertical; line-height: 1.5; font-family: var(--mg-font-mono); font-size: 13px; }
+.mg-ios-input[type="number"] { font-variant-numeric: tabular-nums; }
+.mg-ios-row .mg-ios-select {
+  width: auto;
+  max-width: 58%;
+  min-height: 34px;
+  padding: 6px 8px;
+  background: transparent;
+  color: var(--ios-secondary);
+  text-align: right;
+  text-align-last: right;
+  font-size: 15px;
+}
+.mg-ios-row .mg-ios-input {
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 8px;
+  background: transparent;
+  text-align: right;
+  font-size: 15px;
+}
+.mg-ios-input-plain {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  width: 100%;
+}
+.mg-ios-input-plain .mg-ios-input { flex: 1 1 auto; }
+.mg-ios-suffix {
+  padding: 10px 12px;
+  background: var(--ios-fill);
+  color: var(--ios-secondary);
+  font-family: var(--mg-font-mono);
+  font-size: 13px;
+  border-left: 1px solid var(--ios-sep);
+  border-radius: 0 var(--ios-radius-sm) var(--ios-radius-sm) 0;
+  white-space: nowrap;
+}
+.mg-ios-input-plain .mg-ios-input { border-radius: var(--ios-radius-sm) 0 0 var(--ios-radius-sm); }
+
+/* Status */
+.mg-ios-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ios-secondary);
+  line-height: 1.3;
+}
+.mg-ios-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--ios-gray);
+}
+.mg-ios-dot.is-ok { background: var(--ios-green); }
+.mg-ios-dot.is-warn { background: var(--ios-orange); }
+.mg-ios-dot.is-err { background: var(--ios-red); }
+.mg-ios-dot.is-info { background: var(--ios-blue); }
+.mg-ios-status.is-ok { color: var(--ios-green); }
+.mg-ios-status.is-warn { color: var(--ios-orange); }
+.mg-ios-status.is-err { color: var(--ios-red); }
+.mg-ios-status.is-info { color: var(--ios-blue); }
+
+/* Notes */
+.mg-ios-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--ios-card);
+  color: var(--ios-label);
+  font-size: 13px;
+  line-height: 1.55;
+  box-shadow: var(--ios-shadow);
+}
+.mg-ios-note.is-warn { background: rgba(255, 149, 0, 0.12); color: var(--ios-label); }
+.mg-ios-note.is-err { background: rgba(255, 59, 48, 0.12); }
+.mg-ios-note.is-ok { background: rgba(52, 199, 89, 0.12); }
+.mg-ios-note-main { flex: 1 1 auto; min-width: 0; }
+.mg-ios-note-title { font-weight: 600; margin-bottom: 2px; }
+
+/* Listener cards */
+.mg-ios-listener-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--ios-sep);
+}
+.mg-ios-port {
+  font-family: var(--mg-font-mono);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ios-label);
+  line-height: 1;
+}
+.mg-ios-listener-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.mg-ios-listener-mode { font-size: 14px; font-weight: 500; color: var(--ios-label); }
+.mg-ios-listener-sub { font-size: 12px; color: var(--ios-secondary); }
+.mg-ios-listener-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.mg-ios-site-row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 10px 16px; cursor: pointer; transition: background 0.12s ease; }
+.mg-ios-site-row + .mg-ios-site-row { border-top: 1px solid var(--ios-sep); }
+.mg-ios-site-row:hover { background: var(--ios-fill); }
+.mg-ios-site-row:active { background: var(--ios-fill-2); }
+.mg-ios-site-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mg-ios-site-domain { font-size: 15px; font-weight: 600; color: var(--ios-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mg-font-mono); }
+.mg-ios-site-target { font-size: 12px; color: var(--ios-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mg-font-mono); }
+.mg-ios-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--ios-blue);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.mg-ios-add-row:hover { background: var(--ios-fill); }
+.mg-ios-add-row::before { content: "+"; font-size: 18px; line-height: 1; font-weight: 400; }
+
+/* Onboarding hero */
+.mg-ios-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 30px 22px;
+  background: var(--ios-card);
+  border-radius: 18px;
+  box-shadow: var(--ios-shadow);
+}
+.mg-ios-hero-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ios-blue-soft);
+  color: var(--ios-blue);
+  font-size: 26px;
+  font-weight: 700;
+}
+.mg-ios-hero-title { font-size: 20px; font-weight: 700; color: var(--ios-label); margin: 0; }
+.mg-ios-hero-desc { font-size: 14px; color: var(--ios-secondary); line-height: 1.6; max-width: 520px; margin: 0; }
+.mg-ios-hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 6px; }
+
+/* Details / disclosure groups */
+.mg-ios-details {
+  background: var(--ios-card);
+  border-radius: var(--ios-radius);
+  box-shadow: var(--ios-shadow);
+  overflow: hidden;
+}
+.mg-ios-details + .mg-ios-details { margin-top: 12px; }
+.mg-ios-details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 52px;
+  padding: 12px 16px;
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ios-label);
+  user-select: none;
+}
+.mg-ios-details > summary::-webkit-details-marker { display: none; }
+.mg-ios-details > summary::after {
+  content: "›";
+  color: var(--ios-tertiary);
+  font-size: 18px;
+  transition: transform 0.18s ease;
+}
+.mg-ios-details[open] > summary::after { transform: rotate(90deg); }
+.mg-ios-details[open] > summary { border-bottom: 1px solid var(--ios-sep); }
+.mg-ios-details-body { padding: 12px 16px 14px; display: flex; flex-direction: column; gap: 12px; }
+.mg-ios-details-body .mg-ios-row { padding-left: 0; padding-right: 0; min-height: 44px; }
+.mg-ios-details-body .mg-ios-field { padding-left: 0; padding-right: 0; }
+.mg-ios-details-body .mg-ios-field:first-child { padding-top: 0; }
+.mg-ios-disclosure-badge {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ios-secondary);
+  font-weight: 400;
+}
+
+/* Drawer (iOS sheet) skin */
+.mg-drawer.mg-ios-drawer .mg-drawer-panel {
+  background: var(--ios-bg);
+  border-left: 1px solid var(--ios-sep);
+  width: min(580px, 100vw);
+}
+.mg-drawer.mg-ios-drawer .mg-drawer-head {
+  background: var(--ios-card);
+  border-bottom: 1px solid var(--ios-sep);
+  padding: 16px 18px;
+}
+.mg-drawer.mg-ios-drawer .mg-modal-title {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ios-label);
+}
+.mg-drawer.mg-ios-drawer .mg-modal-subtitle { font-size: 13px; color: var(--ios-secondary); margin-top: 3px; }
+.mg-drawer.mg-ios-drawer .mg-modal-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--ios-fill);
+  color: var(--ios-secondary);
+  font-size: 18px;
+  line-height: 1;
+}
+.mg-drawer.mg-ios-drawer .mg-drawer-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--ios-bg);
+}
+.mg-drawer.mg-ios-drawer .mg-drawer-footer {
+  background: var(--ios-card);
+  border-top: 1px solid var(--ios-sep);
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  justify-content: space-between;
+  gap: 10px;
+}
+.mg-drawer.mg-ios-drawer .mg-drawer-footer .mg-btn {
+  border-radius: var(--ios-radius-sm);
+  min-height: 42px;
+  padding: 8px 18px;
+  font-size: 15px;
+  font-weight: 600;
+  box-shadow: none;
+}
+.mg-drawer.mg-ios-drawer .mg-drawer-footer .mg-btn-primary { background: var(--ios-blue); border-color: transparent; color: #fff; }
+.mg-drawer.mg-ios-drawer .mg-drawer-footer .mg-btn-secondary { background: var(--ios-fill); border-color: transparent; color: var(--ios-blue); }
+.mg-drawer.mg-ios-drawer .mg-drawer-footer .mg-btn-danger { background: transparent; border-color: transparent; color: var(--ios-red); margin-right: auto; }
+.mg-drawer.mg-ios-drawer .mg-drawer-footer .mg-btn-danger + .mg-btn { margin-left: auto; }
+.mg-ios-drawer-status {
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--ios-fill);
+  color: var(--ios-secondary);
+}
+.mg-ios-drawer-status.is-err { background: rgba(255, 59, 48, 0.14); color: var(--ios-red); }
+.mg-ios-drawer-status.is-ok { background: rgba(52, 199, 89, 0.14); color: var(--ios-green); }
+.mg-ios-drawer-status.is-warn { background: rgba(255, 149, 0, 0.14); color: var(--ios-orange); }
+.mg-ios-drawer-status[hidden] { display: none !important; }
+
+/* Config tab */
+.mg-ios-code {
+  margin: 0;
+  padding: 16px;
+  border-radius: var(--ios-radius);
+  background: var(--ios-card);
+  color: var(--ios-label);
+  font-family: var(--mg-font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow: auto;
+  max-height: 560px;
+  box-shadow: var(--ios-shadow);
+  white-space: pre;
+}
+.mg-ios-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+
+/* Port forward pane fits the iOS canvas */
+.mg-ios .mg-panel,
+.mg-ios .mg-proxy-toolbar-card,
+.mg-ios .mg-group-card,
+.mg-ios .mg-proxy-alert-box {
+  border-radius: var(--ios-radius);
+  box-shadow: var(--ios-shadow);
+}
+
+@media (max-width: 768px) {
+  .mg-app.mg-ios { padding: 14px; border-radius: 16px; gap: 16px; }
+  .mg-ios .mg-ios-title { font-size: 24px; }
+  .mg-ios-segmented.is-page { width: 100%; }
+  .mg-ios-segmented.is-page .mg-ios-seg-btn { flex: 1 1 0; padding: 8px 6px; font-size: 13px; }
+  .mg-ios-row { padding: 10px 14px; }
+  .mg-ios-floor, .mg-ios-listener-head { padding: 12px 14px; }
+  .mg-ios-row-value { max-width: 52%; }
+  .mg-ios-field { padding: 10px 14px; }
+  .mg-ios-site-row { padding: 10px 14px; }
+  .mg-ios-add-row { padding: 10px 14px; }
+}

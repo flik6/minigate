@@ -359,6 +359,65 @@ extract_section_dump() {
     awk -v pfx="minigate.${sec}." 'index($0, pfx) == 1' "$GEN_UCI_DUMP" > "$out"
 }
 
+# 解析入口端口到 ${GEN_TMP}/listeners/<id>：enabled|port|ssl|redirect|http2|ipv6
+load_listener_map() {
+    local secs sec sfile line rest key val pfx
+    local enabled name port ssl redirect http2 ipv6
+    [ -n "${GEN_TMP:-}" ] || return 0
+    local ldir="${GEN_TMP}/listeners"
+    rm -rf "$ldir"
+    mkdir -p "$ldir"
+    [ -n "${GEN_UCI_DUMP:-}" ] && [ -f "$GEN_UCI_DUMP" ] || return 0
+    secs=$(grep '=listener$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
+    for sec in $secs; do
+        enabled="1"; name=""; port=""; ssl="1"; redirect="0"; http2="inherit"; ipv6="inherit"
+        sfile="${GEN_TMP}/listener.tmp"
+        extract_section_dump "$sec" "$sfile" || continue
+        pfx="minigate.${sec}."
+        while IFS= read -r line; do
+            rest="${line#"$pfx"}"
+            [ "$rest" != "$line" ] || continue
+            key="${rest%%=*}"
+            val="${rest#*=}"
+            case "$val" in
+                *"'\''"*)
+                    val=$(uci -q get "minigate.${sec}.${key}" 2>/dev/null || true)
+                    ;;
+                \'*\')
+                    val="${val#\'}"
+                    val="${val%\'}"
+                    ;;
+            esac
+            case "$key" in
+                enabled) enabled="$val" ;;
+                name) name="$val" ;;
+                port) port="$val" ;;
+                ssl) ssl="$val" ;;
+                http_redirect) redirect="$val" ;;
+                http2) http2="$val" ;;
+                ipv6) ipv6="$val" ;;
+            esac
+        done < "$sfile"
+        [ "$enabled" = "1" ] || enabled="0"
+        [ "$ssl" = "1" ] || ssl="0"
+        [ "$ssl" = "1" ] || redirect="0"
+        [ "$redirect" = "1" ] || redirect="0"
+        case "$http2" in 0|1|inherit) ;; *) http2="inherit" ;; esac
+        case "$ipv6" in 0|1|inherit) ;; *) ipv6="inherit" ;; esac
+        is_safe_id "$sec" || continue
+        [ -n "$port" ] || continue
+        printf '%s|%s|%s|%s|%s|%s\n' "$enabled" "$port" "$ssl" "$redirect" "$http2" "$ipv6" > "${ldir}/${sec}"
+    done
+}
+
+get_listener_meta() {
+    local lid="$1" f
+    is_safe_id "$lid" || return 1
+    f="${GEN_TMP}/listeners/${lid}"
+    [ -f "$f" ] || return 1
+    cat "$f"
+}
+
 # 若存在未迁移的 v1 配置且迁移脚本可执行，先执行幂等迁移（避免在持锁后递归调用）
 maybe_migrate() {
     [ "${MINIGATE_IN_MIGRATE:-0}" = "1" ] && return 0
@@ -1922,6 +1981,7 @@ generate_sites() {
     global_rto=$(get_default_read_timeout)
     SITE_INDEX=0
     sec_file="${GEN_TMP}/sec.tmp"
+    load_listener_map
 
     # === 兼容旧版通配符域名设置 (proxy_wildcard sections，仅在未迁移沙箱中存在) ===
     local wc_sections sec
@@ -1956,6 +2016,7 @@ generate_sites() {
     sections=$(grep '=proxy$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
     for sec in $sections; do
         local enabled="" domain="" lport="" taddr="" tport="" ssl="" raw_redir="" site_redir h2="" ws=""
+        local listener_ref="" site_ipv6="" lm="" l_en="" l_port="" l_ssl="" l_redir="" l_h2="" l_v6=""
         local line rest key val pfx="minigate.${sec}."
         extract_section_dump "$sec" "$sec_file"
         while IFS= read -r line; do
@@ -1974,6 +2035,7 @@ generate_sites() {
                 http2) h2="$val" ;;
                 websocket) ws="$val" ;;
                 http_redirect) raw_redir="$val" ;;
+                listener) listener_ref="$val" ;;
             esac
         done < "$sec_file"
         [ "$enabled" = "1" ] || continue
@@ -1988,8 +2050,31 @@ generate_sites() {
             0) site_redir="0" ;;
             *) site_redir="$global_redirect" ;;
         esac
+        site_ipv6="$ipv6_listen"
+        if [ -n "$listener_ref" ]; then
+            if lm=$(get_listener_meta "$listener_ref"); then
+                l_en=$(printf '%s' "$lm" | cut -d'|' -f1)
+                l_port=$(printf '%s' "$lm" | cut -d'|' -f2)
+                l_ssl=$(printf '%s' "$lm" | cut -d'|' -f3)
+                l_redir=$(printf '%s' "$lm" | cut -d'|' -f4)
+                l_h2=$(printf '%s' "$lm" | cut -d'|' -f5)
+                l_v6=$(printf '%s' "$lm" | cut -d'|' -f6)
+                if [ "$l_en" != "1" ]; then
+                    warn "跳过 ${domain}：所属入口端口 ${l_port} 已停用"
+                    continue
+                fi
+                lport="$l_port"
+                ssl="$l_ssl"
+                site_redir="$l_redir"
+                if [ "$l_h2" = "1" ] || [ "$l_h2" = "0" ]; then h2="$l_h2"; fi
+                if [ "$l_v6" = "1" ] || [ "$l_v6" = "0" ]; then site_ipv6="$l_v6"; fi
+            else
+                warn "跳过 ${domain}：所属入口端口 ${listener_ref} 不存在"
+                continue
+            fi
+        fi
         load_proxy_site_ctx "$sec" "$global_redirect" "$global_rto" "$sec_file"
-        add_site "$domain" "$lport" "$taddr" "$tport" "$ssl" "$h2s" "$ipv6_listen" "$site_redir" "$h2" "$ws"
+        add_site "$domain" "$lport" "$taddr" "$tport" "$ssl" "$h2s" "$site_ipv6" "$site_redir" "$h2" "$ws"
     done
 
     # === 兼容旧版子域名规则 (subproxy sections，仅在未迁移沙箱中存在) ===
@@ -2872,6 +2957,7 @@ prepare_config() {
     snapshot_config "$backup"
     prepare_uci_dump
     load_global_cache
+    load_listener_map
 
     if ! generate_sites || ! generate_main_conf; then
         rc=1
@@ -3108,6 +3194,7 @@ do_validate() {
     : > "${vtmp}/udp_ports_checked"
     prepare_uci_dump
     load_global_cache
+    load_listener_map
 
     global_redirect=$(get_http_redirect)
     self_pid=$(nginx_pid 2>/dev/null || true)
@@ -3204,6 +3291,77 @@ do_validate() {
 
     local vsec_file="${vtmp}/sec.tmp"
 
+    # 检查入口端口 config listener
+    local lsecs lsec
+    lsecs=$(grep '=listener$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
+    for lsec in $lsecs; do
+        local l_en="" l_name="" l_port="" l_ssl="" l_redir="" l_http2="" l_ipv6="" l_mode
+        local line rest key val pfx="minigate.${lsec}."
+        extract_section_dump "$lsec" "$vsec_file"
+        while IFS= read -r line; do
+            rest="${line#"$pfx"}"
+            [ "$rest" != "$line" ] || continue
+            key="${rest%%=*}"
+            val="${rest#*=}"
+            case "$val" in
+                *"'\''"*)
+                    val=$(uci -q get "minigate.${lsec}.${key}" 2>/dev/null || true)
+                    ;;
+                \'*\')
+                    val="${val#\'}"
+                    val="${val%\'}"
+                    ;;
+            esac
+            case "$key" in
+                enabled) l_en="$val" ;;
+                name) l_name="$val" ;;
+                port) l_port="$val" ;;
+                ssl) l_ssl="$val" ;;
+                http_redirect) l_redir="$val" ;;
+                http2) l_http2="$val" ;;
+                ipv6) l_ipv6="$val" ;;
+            esac
+        done < "$vsec_file"
+        [ "${l_en:-1}" = "1" ] || continue
+        if ! is_valid_port "$l_port"; then
+            add_issue error invalid_config "$lsec" "$l_name" 0 "入口端口无效：${l_port}"
+            continue
+        fi
+        l_ssl="${l_ssl:-1}"
+        l_redir="${l_redir:-0}"
+        case "$l_http2" in
+            ''|0|1|inherit) ;;
+            *) add_issue error invalid_config "$lsec" "$l_name" "$l_port" "入口端口 HTTP/2 设置无效：${l_http2}" ;;
+        esac
+        case "$l_ipv6" in
+            ''|0|1|inherit) ;;
+            *) add_issue error invalid_config "$lsec" "$l_name" "$l_port" "入口端口 IPv6 设置无效：${l_ipv6}" ;;
+        esac
+        if [ "$l_ssl" = "1" ]; then
+            l_mode="https"
+            if [ "$l_redir" = "1" ]; then l_mode="mux"; need_stream=1; fi
+        else
+            l_mode="http"
+        fi
+        if [ -f "${vtmp}/port_${l_port}" ]; then
+            local l_used
+            l_used=$(cat "${vtmp}/port_${l_port}")
+            if [ "$l_used" != "$l_mode" ]; then
+                add_issue error port_protocol_conflict "$lsec" "$l_name" "$l_port" \
+                    "端口 ${l_port} 已用于$(port_mode_label "$l_used")，不能同时用于入口端口模式 $(port_mode_label "$l_mode")"
+            fi
+        else
+            echo "$l_mode" > "${vtmp}/port_${l_port}"
+        fi
+        if ! grep -qx "$l_port" "${vtmp}/ports_checked" 2>/dev/null; then
+            echo "$l_port" >> "${vtmp}/ports_checked"
+            if owner=$(check_port_in_use "$l_port" "$self_pid"); then
+                add_issue warning port_in_use "$lsec" "$l_name" "$l_port" \
+                    "端口 ${l_port} 当前被本机进程（${owner}）占用"
+            fi
+        fi
+    done
+
     # 兼容旧版 wildcard
     local wc_secs sec
     wc_secs=$(grep '=proxy_wildcard$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
@@ -3237,6 +3395,7 @@ do_validate() {
     for sec in $secs; do
         total=$((total + 1))
         local en="" domain="" lport="" ssl="" raw_redir="" redir cmode="" cid="" hsts="" raw_aliases="" aliases="" auth_en=""
+        local raw_listener="" redir_from_listener=0 lm="" l_en="" l_port="" l_ssl="" l_redir=""
         local line rest key val pfx="minigate.${sec}."
         extract_section_dump "$sec" "$vsec_file"
         while IFS= read -r line; do
@@ -3259,17 +3418,39 @@ do_validate() {
                 cert_id) cid="$val" ;;
                 hsts) hsts="$val" ;;
                 auth_enabled) auth_en="$val" ;;
+                listener) raw_listener="$val" ;;
             esac
         done < "$vsec_file"
         [ "$en" = "1" ] || continue
         enabled_cnt=$((enabled_cnt + 1))
         lport="${lport:-443}"
         ssl="${ssl:-1}"
-        case "$raw_redir" in
-            1) redir="1" ;;
-            0) redir="0" ;;
-            *) redir="$global_redirect" ;;
-        esac
+        if [ -n "$raw_listener" ]; then
+            if lm=$(get_listener_meta "$raw_listener"); then
+                l_en=$(printf '%s' "$lm" | cut -d'|' -f1)
+                l_port=$(printf '%s' "$lm" | cut -d'|' -f2)
+                l_ssl=$(printf '%s' "$lm" | cut -d'|' -f3)
+                l_redir=$(printf '%s' "$lm" | cut -d'|' -f4)
+                if [ "$l_en" != "1" ]; then
+                    add_issue warning listener_disabled "$sec" "$domain" "${l_port:-0}" "所属入口端口 ${l_port} 已停用，该站点不会生效"
+                    continue
+                fi
+                lport="$l_port"
+                ssl="$l_ssl"
+                redir="$l_redir"
+                redir_from_listener=1
+            else
+                add_issue error listener_missing "$sec" "$domain" 0 "所属入口端口 ${raw_listener} 不存在"
+                continue
+            fi
+        fi
+        if [ "$redir_from_listener" != "1" ]; then
+            case "$raw_redir" in
+                1) redir="1" ;;
+                0) redir="0" ;;
+                *) redir="$global_redirect" ;;
+            esac
+        fi
         cmode="${cmode:-auto}"
         hsts="${hsts:-0}"
         [ -n "$raw_aliases" ] && aliases=$(uci_tokens_from_raw "$raw_aliases")
@@ -3581,6 +3762,7 @@ render_in_sandbox() {
     mkdir -p "$GEN_TMP"
     prepare_uci_dump
     load_global_cache
+    load_listener_map
     generate_sites && generate_main_conf || return 1
     MINIGATE_SKIP_NFT=1 apply_nft_port_forwards
 }
@@ -3713,6 +3895,21 @@ do_cert_match() {
     return 0
 }
 
+do_port_occupant() {
+    local port="$1" owner self_pid
+    if ! is_valid_port "$port"; then
+        printf '{"occupied":false,"owner":"","message":"invalid port"}\n'
+        return 1
+    fi
+    self_pid=$(nginx_pid 2>/dev/null || true)
+    if owner=$(check_port_in_use "$port" "$self_pid"); then
+        printf '{"occupied":true,"owner":"%s"}\n' "$(json_escape "$owner")"
+        return 0
+    fi
+    printf '{"occupied":false,"owner":""}\n'
+    return 0
+}
+
 if [ "${MINIGATE_PROXY_LIBRARY_ONLY:-0}" = "1" ]; then
     return 0 2>/dev/null || exit 0
 fi
@@ -3732,5 +3929,6 @@ case "$1" in
     preview) do_preview "${2:-}" ;;
     test) do_test ;;
     cert-match) do_cert_match "${2:-}" "${3:-auto}" "${4:-}" ;;
-    *) echo "用法: $0 {prepare|start|run|reload|hup|stop|status|trim-logs|sync-lan-dns|validate|probe|preview|test|cert-match}" ;;
+    port-occupant) shift; do_port_occupant "${1:-}" ;;
+    *) echo "用法: $0 {prepare|start|run|reload|hup|stop|status|trim-logs|sync-lan-dns|validate|probe|preview|test|cert-match|port-occupant}" ;;
 esac

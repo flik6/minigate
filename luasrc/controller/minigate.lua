@@ -917,6 +917,9 @@ function index()
     entry({"admin","services","minigate","proxy_extra_get"}, call("action_proxy_extra_get")).leaf = true
     entry({"admin","services","minigate","proxy_reload"}, post("action_proxy_reload")).leaf = true
     entry({"admin","services","minigate","proxy_access"}, call("action_proxy_access")).leaf = true
+    entry({"admin","services","minigate","listener_list"}, call("action_listener_list")).leaf = true
+    entry({"admin","services","minigate","listener_save"}, post("action_listener_save")).leaf = true
+    entry({"admin","services","minigate","listener_delete"}, post("action_listener_delete")).leaf = true
 
     -- 5b. TCP/UDP 端口转发
     entry({"admin","services","minigate","pf_list"}, call("action_pf_list")).leaf = true
@@ -1836,9 +1839,9 @@ function action_backup_import()
     local allowed_types = {
         global=true, acme=true, login_guard=true, provider=true,
         notifier=true, ddns=true, cert=true, proxy=true, proxy_location=true,
-        port_forward=true
+        port_forward=true, listener=true
     }
-    local counts = {provider=0, notifier=0, ddns=0, cert=0, proxy=0, proxy_location=0, port_forward=0}
+    local counts = {provider=0, notifier=0, ddns=0, cert=0, proxy=0, proxy_location=0, port_forward=0, listener=0}
     local warnings = {}
     for sec, data in pairs(parsed.sections) do
         if not V.id(sec) or type(data) ~= "table" then
@@ -1916,7 +1919,7 @@ function action_backup_import()
     U.commit(uci)
 
     -- 若启用服务且有反代或端口转发规则，先做配置测试，失败回滚
-    if uci:get("minigate", "global", "enabled") == "1" and (counts.proxy > 0 or counts.port_forward > 0) then
+    if uci:get("minigate", "global", "enabled") == "1" and (counts.proxy > 0 or counts.port_forward > 0 or counts.listener > 0) then
         local t_raw = H.safe_exec("/bin/sh /usr/lib/minigate/proxy.sh test 2>/dev/null")
         local t_res = H.parse_json(t_raw)
         if type(t_res) == "table" and t_res.ok == false then
@@ -3376,11 +3379,146 @@ local function update_htpasswd(id, updates)
     return true
 end
 
+local function stream_module_present()
+    local ok, fs = pcall(require, "nixio.fs")
+    if ok and fs and fs.access and fs.access("/usr/lib/nginx/modules/ngx_stream_module.so") then
+        return true
+    end
+    local out = H.safe_exec("nginx -V 2>&1") or ""
+    return out:find("--with-stream", 1, true) ~= nil
+end
+
+local function normalize_listener_section(s)
+    local ssl = (tostring(s.ssl or "1") == "1") and "1" or "0"
+    local redirect = (ssl == "1" and tostring(s.http_redirect or "0") == "1") and "1" or "0"
+    local http2 = tostring(s.http2 or "inherit")
+    if http2 ~= "inherit" and http2 ~= "1" and http2 ~= "0" then http2 = "inherit" end
+    local ipv6 = tostring(s.ipv6 or "inherit")
+    if ipv6 ~= "inherit" and ipv6 ~= "1" and ipv6 ~= "0" then ipv6 = "inherit" end
+    return {
+        id = s[".name"] or "",
+        name = s.name or "",
+        enabled = (tostring(s.enabled or "1") == "1") and "1" or "0",
+        port = tostring(s.port or ""),
+        ssl = ssl,
+        http_redirect = redirect,
+        http2 = http2,
+        ipv6 = ipv6,
+        mode = ssl ~= "1" and "http" or (redirect == "1" and "mux" or "https")
+    }
+end
+
+local function collect_listeners(uci)
+    local list = {}
+    uci:foreach("minigate", "listener", function(s)
+        list[#list + 1] = normalize_listener_section(s)
+    end)
+    table.sort(list, function(a, b)
+        local na, nb = tonumber(a.port) or 0, tonumber(b.port) or 0
+        if na == nb then return a.id < b.id end
+        return na < nb
+    end)
+    return list
+end
+
+local function parse_port_list(v, max_n)
+    local res, seen = {}, {}
+    local function add(x)
+        local s = tostring(x or "")
+        if s ~= "" and not seen[s] and s:match("^%d+$") then
+            local n = tonumber(s)
+            if n and n >= 1 and n <= 65535 then
+                seen[s] = true
+                res[#res + 1] = s
+            end
+        end
+    end
+    if type(v) == "table" then
+        for _, item in ipairs(v) do add(item) end
+    elseif type(v) == "string" then
+        for item in v:gmatch("[^,%s]+") do add(item) end
+    elseif type(v) == "number" then
+        add(v)
+    end
+    if max_n and #res > max_n then
+        local trimmed = {}
+        for i = 1, max_n do trimmed[i] = res[i] end
+        return trimmed
+    end
+    return res
+end
+
+local function port_internal_occupants(uci, port, exclude_proxy_id)
+    local target = tostring(port or "")
+    local occ = {}
+    uci:foreach("minigate", "listener", function(s)
+        local l = normalize_listener_section(s)
+        if l.port == target then
+            occ[#occ + 1] = {
+                type = "listener", id = l.id,
+                name = (l.name ~= "" and l.name or ("入口端口 " .. l.port)),
+                mode = l.mode
+            }
+        end
+    end)
+    uci:foreach("minigate", "proxy", function(s)
+        if s[".name"] ~= exclude_proxy_id and (s.enabled or "1") == "1" and tostring(s.listener or "") == "" and tostring(s.listen_port or "443") == target then
+            local ssl = tostring(s.ssl or "1") == "1"
+            occ[#occ + 1] = {
+                type = "proxy", id = s[".name"] or "",
+                name = s.name or s.domain or s[".name"] or "",
+                mode = ssl and "https" or "http"
+            }
+        end
+    end)
+    uci:foreach("minigate", "port_forward", function(s)
+        local proto = tostring(s.protocol or "tcp")
+        if (s.enabled or "1") == "1" and proto ~= "udp" and tostring(s.listen_port or "") == target then
+            occ[#occ + 1] = {
+                type = "port_forward", id = s[".name"] or "",
+                name = s.name or s[".name"] or "",
+                mode = proto
+            }
+        end
+    end)
+    return occ
+end
+
+local function check_external_port_owner(port)
+    local raw = H.safe_exec("/bin/sh /usr/lib/minigate/proxy.sh port-occupant " .. shellquote(tostring(port)) .. " 2>/dev/null")
+    local data = H.parse_json(raw)
+    if type(data) == "table" and (data.occupied == true or data.occupied == "true") then
+        return tostring(data.owner or "其他进程")
+    end
+    return ""
+end
+
+local function build_port_status(uci, port_list, exclude_proxy_id)
+    local out = {}
+    for _, ps in ipairs(port_list or {}) do
+        local internal = port_internal_occupants(uci, ps, exclude_proxy_id)
+        local external = ""
+        if #internal == 0 then
+            external = check_external_port_owner(ps)
+        end
+        out[ps] = {
+            free = (#internal == 0 and external == ""),
+            internal = internal,
+            external = external
+        }
+    end
+    return out
+end
+
 function action_proxy_list()
     local uci = U.cursor()
     local nginx_running = is_nginx_running()
     local pstate = read_state(C.PROXY_STATUS_FILE) or {}
     local certs = cert_list()
+    local listeners = collect_listeners(uci)
+    local listener_map = {}
+    for _, l in ipairs(listeners) do listener_map[l.id] = l end
+    local fs_mod = require "nixio.fs"
 
     local global_cfg = {
         ipv6_listen = uci:get("minigate", "global", "ipv6_listen") or "0",
@@ -3445,9 +3583,14 @@ function action_proxy_list()
     uci:foreach("minigate", "proxy", function(s)
         local id = s[".name"]
         local on = s.enabled == "1"
-        local ssl_on = tostring(s.ssl or "1") == "1"
-        local lport = tostring(s.listen_port or "443")
-        if on and not ports_seen[lport] then
+        local listener_id = tostring(s.listener or "")
+        local lobj = listener_id ~= "" and listener_map[listener_id] or nil
+        local ssl_on = tostring((lobj and lobj.ssl) or s.ssl or "1") == "1"
+        local lport = (lobj and lobj.port ~= "" and lobj.port) or tostring(s.listen_port or "443")
+        local eff_redirect = lobj and lobj.http_redirect or (s.http_redirect or "inherit")
+        local eff_http2 = (s.http2 or "1") == "1" and "1" or "0"
+        if lobj and lobj.http2 ~= "inherit" then eff_http2 = lobj.http2 end
+        if on and lport ~= "" and not ports_seen[lport] then
             ports_seen[lport] = true
             ports[#ports + 1] = lport
         end
@@ -3460,6 +3603,9 @@ function action_proxy_list()
             aliases = U.get_list(uci, id, "aliases", true),
             domain_source = s.domain_source or (s.ddns_ref and "ddns" or "custom"),
             ddns_ref = s.ddns_ref or "",
+            listener = listener_id,
+            listener_missing = (listener_id ~= "" and not lobj) and "1" or "0",
+            listener_enabled = lobj and lobj.enabled or "1",
             listen_port = lport,
             target_scheme = s.target_scheme or "http",
             target_addr = s.target_addr or "",
@@ -3470,8 +3616,8 @@ function action_proxy_list()
             cert_mode = s.cert_mode or "auto",
             cert_id = s.cert_id or "",
             matched_cert = mc,
-            http_redirect = s.http_redirect or "inherit",
-            http2 = (s.http2 or "1") == "1" and "1" or "0",
+            http_redirect = eff_redirect,
+            http2 = eff_http2,
             hsts = s.hsts or "0",
             access_mode = s.access_mode or "inherit",
             access_regions = U.get_list(uci, id, "access_regions", true),
@@ -3482,7 +3628,7 @@ function action_proxy_list()
             auth_users = read_htpasswd_users(id),
             lan_dns = s.lan_dns or "inherit",
             noindex = s.noindex == "1" and "1" or "0",
-            preset = s.preset or "web",
+            preset = s.preset or "",
             websocket = (s.websocket or "1") == "1" and "1" or "0",
             max_body_size = s.max_body_size or "",
             connect_timeout = tonumber(s.connect_timeout) or 0,
@@ -3498,6 +3644,20 @@ function action_proxy_list()
     end)
     table.sort(ports, function(a, b) return (tonumber(a) or 0) < (tonumber(b) or 0) end)
 
+    local providers = {}
+    uci:foreach("minigate", "provider", function(s)
+        local ptype = tostring(s.type or "")
+        local cap = C.PROVIDER_TYPES[ptype] and C.PROVIDER_TYPES[ptype].capabilities or {}
+        local ssl_cap = false
+        for _, cp in ipairs(cap) do if cp == "ssl" then ssl_cap = true end end
+        providers[#providers + 1] = {
+            id = s[".name"] or "",
+            name = s.name or ptype,
+            type = ptype,
+            ssl_capable = ssl_cap and "1" or "0"
+        }
+    end)
+
     write_json({
         success = true,
         nginx_running = nginx_running,
@@ -3507,14 +3667,171 @@ function action_proxy_list()
         lan_hosts = lan_hosts,
         ddns_domains = ddns_domains,
         certs = certs_brief,
-        sites = sites
+        sites = sites,
+        listeners = listeners,
+        stream_module_ok = stream_module_present(),
+        acme_installed = (fs_mod.access(C.ACME_BIN) and fs_mod.access(C.ACME_DNSAPI_DIR)) and true or false,
+        providers = providers
     })
+end
+
+function action_listener_list()
+    local uci = U.cursor()
+    local listeners = collect_listeners(uci)
+    local req_ports = parse_port_list(luci.http.formvalue("ports") or "", 12)
+    local want = { "80", "443", "8080", "8443", "9443", "2000", "20443" }
+    for _, l in ipairs(listeners) do
+        if l.port ~= "" then want[#want + 1] = l.port end
+    end
+    for _, p in ipairs(req_ports) do want[#want + 1] = p end
+    local dedup, port_list = {}, {}
+    for _, p in ipairs(want) do
+        if not dedup[p] then dedup[p] = true; port_list[#port_list + 1] = p end
+    end
+    local ports = build_port_status(uci, port_list)
+    write_json({
+        success = true,
+        listeners = listeners,
+        stream_module_ok = stream_module_present(),
+        ports = ports
+    })
+end
+
+function action_listener_save()
+    if not ensure_post() then return end
+    local p = read_payload()
+    local uci = U.cursor()
+
+    local id = H.trim(p.id or "")
+    if id ~= "" then
+        if not V.id(id) or uci:get("minigate", id) ~= "listener" then
+            bad_request("入口端口不存在")
+            return
+        end
+    end
+    if not V.port(p.port) then
+        bad_request("监听端口无效（1~65535）")
+        return
+    end
+    local port = tostring(math.floor(tonumber(p.port)))
+    local ssl = H.as_flag(p.ssl, "1")
+    local redirect = ssl == "1" and H.as_flag(p.http_redirect, "0") or "0"
+    local http2 = H.trim(p.http2 or "inherit")
+    if http2 ~= "inherit" and http2 ~= "1" and http2 ~= "0" then http2 = "inherit" end
+    local ipv6 = H.trim(p.ipv6 or "inherit")
+    if ipv6 ~= "inherit" and ipv6 ~= "1" and ipv6 ~= "0" then ipv6 = "inherit" end
+    local enabled = H.as_flag(p.enabled, "1")
+
+    local dup = nil
+    uci:foreach("minigate", "listener", function(s)
+        if s[".name"] ~= id and tonumber(s.port or "") == tonumber(port) then dup = s end
+    end)
+    if dup then
+        bad_request("端口 " .. port .. " 已被另一个入口端口占用")
+        return
+    end
+    local pf_conflict = nil
+    uci:foreach("minigate", "port_forward", function(s)
+        local proto = tostring(s.protocol or "tcp")
+        if (s.enabled or "1") == "1" and proto ~= "udp" and tonumber(s.listen_port or "") == tonumber(port) then pf_conflict = s end
+    end)
+    if pf_conflict then
+        bad_request("端口 " .. port .. " 已被端口转发规则占用")
+        return
+    end
+    local proxy_conflict = nil
+    uci:foreach("minigate", "proxy", function(s)
+        if (s.enabled or "1") == "1" and tostring(s.listener or "") == "" and tonumber(s.listen_port or "") == tonumber(port) then
+            proxy_conflict = s
+        end
+    end)
+    if proxy_conflict then
+        bad_request("端口 " .. port .. " 已被现有独立端口代理站点占用，请先将其迁移到入口端口或修改端口")
+        return
+    end
+
+    if id == "" then
+        id = U.next_id(uci, "l")
+        uci:section("minigate", "listener", id)
+    end
+    local name = H.trim(p.name or "")
+    if name == "" then
+        local mode_name = ssl ~= "1" and "HTTP" or (redirect == "1" and "HTTPS + HTTP 跳转" or "HTTPS")
+        name = mode_name .. " " .. port
+    end
+    uci:set("minigate", id, "enabled", enabled)
+    uci:set("minigate", id, "name", name:sub(1, 64))
+    uci:set("minigate", id, "port", port)
+    uci:set("minigate", id, "ssl", ssl)
+    uci:set("minigate", id, "http_redirect", redirect)
+    uci:set("minigate", id, "http2", http2)
+    uci:set("minigate", id, "ipv6", ipv6)
+
+    -- 同步关联站点的实际端口/TLS 字段（便于降级兼容与旧版逻辑读取）
+    uci:foreach("minigate", "proxy", function(s)
+        if tostring(s.listener or "") == id then
+            local sid = s[".name"]
+            uci:set("minigate", sid, "listen_port", port)
+            uci:set("minigate", sid, "ssl", ssl)
+            uci:set("minigate", sid, "http_redirect", redirect)
+            if http2 == "1" or http2 == "0" then
+                uci:set("minigate", sid, "http2", http2)
+            else
+                uci:delete("minigate", sid, "http2")
+            end
+        end
+    end)
+
+    U.commit(uci)
+    local ok, msg, warnings = U.reload_proxy()
+    write_json({success = ok, id = id, message = ok and "入口端口已保存" or msg, warnings = warnings})
+end
+
+function action_listener_delete()
+    if not ensure_post() then return end
+    local p = read_payload()
+    local uci = U.cursor()
+    local id = H.trim(p.id or "")
+    if not V.id(id) or uci:get("minigate", id) ~= "listener" then
+        bad_request("入口端口不存在")
+        return
+    end
+    local refs = {}
+    uci:foreach("minigate", "proxy", function(s)
+        if tostring(s.listener or "") == id then
+            refs[#refs + 1] = { id = s[".name"] or "", name = s.name or s.domain or s[".name"] or "", domain = s.domain or "" }
+        end
+    end)
+    if #refs > 0 then
+        bad_request("该入口端口下还有 " .. tostring(#refs) .. " 个站点，请先迁移或删除这些站点", { refs = { proxy = refs } })
+        return
+    end
+    uci:delete("minigate", id)
+    U.commit(uci)
+    local ok, msg, warnings = U.reload_proxy()
+    write_json({success = ok, message = ok and "入口端口已删除" or msg, warnings = warnings})
 end
 
 function action_proxy_save()
     if not ensure_post() then return end
     local p = read_payload()
     local uci = U.cursor()
+
+    local listener_id = H.trim(p.listener or "")
+    if listener_id ~= "" then
+        if not V.id(listener_id) or uci:get("minigate", listener_id) ~= "listener" then
+            bad_request("指定的入口端口不存在")
+            return
+        end
+        local lssl = (uci:get("minigate", listener_id, "ssl") or "1") == "1" and "1" or "0"
+        local lredir = lssl == "1" and ((uci:get("minigate", listener_id, "http_redirect") or "0") == "1" and "1" or "0") or "0"
+        p.listen_port = tostring(uci:get("minigate", listener_id, "port") or "")
+        p.ssl = lssl
+        p.http_redirect = lredir
+        local lh2 = tostring(uci:get("minigate", listener_id, "http2") or "inherit")
+        if lh2 == "1" or lh2 == "0" then p.http2 = lh2 end
+        if p.http2 == nil then p.http2 = "1" end
+    end
 
     local domain = H.trim(p.domain or ""):lower()
     if not V.domain(domain, false) then
@@ -3620,6 +3937,7 @@ function action_proxy_save()
     uci:set("minigate", id, "domain_source", (p.domain_source == "ddns") and "ddns" or "custom")
     local ddns_ref = H.trim(p.ddns_ref or "")
     U.set_opt(uci, id, "ddns_ref", V.id(ddns_ref) and ddns_ref or "")
+    U.set_opt(uci, id, "listener", listener_id)
     uci:set("minigate", id, "listen_port", tostring(math.floor(tonumber(p.listen_port))))
     uci:set("minigate", id, "target_scheme", tscheme)
     uci:set("minigate", id, "target_addr", taddr)
@@ -3873,68 +4191,176 @@ function action_proxy_validate()
     local data = H.parse_json(raw) or {ok = true, summary = {total=0, enabled=0, errors=0, warnings=0}, issues = {}}
     data.issues = type(data.issues) == "table" and data.issues or {}
 
-    -- 若传入草稿（弹窗实时预检），补充检测草稿与既有规则的冲突
+    local req_ports = parse_port_list(p.check_ports, 8)
+
+    -- 若传入草稿，检测草稿与既有规则、入口端口、证书和流模块的冲突
     if type(p.draft) == "table" then
         local d = p.draft
         local uci = U.cursor()
         local draft_id = H.trim(d.id or "")
         local d_dom = H.trim(d.domain or ""):lower()
-        local d_port = tostring(d.listen_port or "443")
-        local d_ssl = H.as_flag(d.ssl, "1")
+        local listener_id = H.trim(d.listener or "")
+        local lobj = nil
+        if listener_id ~= "" and V.id(listener_id) and uci:get("minigate", listener_id) == "listener" then
+            lobj = normalize_listener_section({
+                [".name"] = listener_id,
+                name = uci:get("minigate", listener_id, "name") or "",
+                enabled = uci:get("minigate", listener_id, "enabled") or "1",
+                port = uci:get("minigate", listener_id, "port") or "",
+                ssl = uci:get("minigate", listener_id, "ssl") or "1",
+                http_redirect = uci:get("minigate", listener_id, "http_redirect") or "0",
+                http2 = uci:get("minigate", listener_id, "http2") or "inherit",
+                ipv6 = uci:get("minigate", listener_id, "ipv6") or "inherit"
+            })
+        end
+
+        local d_port = lobj and lobj.port or tostring(d.listen_port or "443")
+        local d_ssl = lobj and lobj.ssl or H.as_flag(d.ssl, "1")
+        local d_redir_raw = lobj and lobj.http_redirect or tostring(d.http_redirect or "inherit")
+        local global_redir = uci:get("minigate", "global", "http_redirect") or "0"
+        local d_redir = d_redir_raw == "1" and "1" or (d_redir_raw == "0" and "0" or global_redir)
+        local d_mode = (d_ssl ~= "1") and "http" or (d_redir == "1" and "mux" or "https")
+        local function mode_label(m)
+            if m == "http" then return "HTTP" end
+            if m == "mux" then return "HTTPS（含 HTTP 跳转）" end
+            return "HTTPS"
+        end
+
         local d_domains = {}
         if d_dom ~= "" then d_domains[d_dom] = true end
         for _, a in ipairs(H.to_list(d.aliases, true)) do d_domains[a:lower()] = true end
 
         local draft_issues = {}
-        local function push_issue(sev, itype, msg)
-            draft_issues[#draft_issues + 1] = {severity=sev, type=itype, site=draft_id, domain=d_dom, port=tonumber(d_port) or 0, message=msg}
+        local function push_issue(sev, itype, msg, field)
+            draft_issues[#draft_issues + 1] = {
+                severity = sev, type = itype, site = draft_id, domain = d_dom,
+                port = tonumber(d_port) or 0, message = msg, field = field or ""
+            }
         end
 
+        if listener_id ~= "" and not lobj then
+            push_issue("error", "listener_missing", "所选入口端口不存在，请重新选择", "listener")
+        elseif lobj and lobj.enabled ~= "1" and tostring(d.enabled or "1") == "1" then
+            push_issue("warning", "listener_disabled", "入口端口 " .. lobj.port .. " 已停用，该站点不会生效", "listener")
+        end
+        if lobj then
+            if lobj.port == "" or not V.port(lobj.port) then
+                push_issue("error", "invalid_config", "入口端口未配置有效端口", "listener")
+            end
+        elseif tostring(d.listen_port or "443") ~= "" and not V.port(d.listen_port) then
+            push_issue("error", "invalid_config", "监听端口无效（1~65535）", "listen_port")
+        end
+
+        local port_conflict_done = false
         uci:foreach("minigate", "proxy", function(s)
-            if s[".name"] ~= draft_id and s.enabled == "1" and tostring(s.listen_port or "443") == d_port then
-                local sdom = (s.domain or ""):lower()
-                if d_domains[sdom] then
-                    push_issue("error", "duplicate_domain", "域名 " .. sdom .. " 在端口 " .. d_port .. " 与现有规则冲突")
+            if s[".name"] ~= draft_id and (s.enabled or "1") == "1" then
+                local s_lid = tostring(s.listener or "")
+                local s_port = tostring(s.listen_port or "443")
+                local s_ssl = tostring(s.ssl or "1") == "1"
+                local s_redir_raw = tostring(s.http_redirect or "inherit")
+                local s_inactive = false
+                if s_lid ~= "" then
+                    if V.id(s_lid) and uci:get("minigate", s_lid) == "listener" then
+                        if tostring(uci:get("minigate", s_lid, "enabled") or "1") ~= "1" then
+                            s_inactive = true
+                        end
+                        s_port = tostring(uci:get("minigate", s_lid, "port") or s_port)
+                        s_ssl = (uci:get("minigate", s_lid, "ssl") or "1") == "1"
+                        s_redir_raw = tostring(uci:get("minigate", s_lid, "http_redirect") or "0")
+                    else
+                        s_inactive = true
+                    end
                 end
-                for _, al in ipairs(U.get_list(uci, s[".name"], "aliases", true)) do
-                    if d_domains[al:lower()] then
-                        push_issue("error", "duplicate_domain", "别名 " .. al .. " 在端口 " .. d_port .. " 与现有规则冲突")
+                if not s_inactive and s_port == d_port then
+                    local s_redir = s_redir_raw == "1" and "1" or (s_redir_raw == "0" and "0" or global_redir)
+                    local s_mode = (not s_ssl) and "http" or (s_redir == "1" and "mux" or "https")
+                    if s_mode ~= d_mode and not port_conflict_done then
+                        port_conflict_done = true
+                        push_issue("error", "port_protocol_conflict",
+                            "端口 " .. d_port .. " 已用于" .. mode_label(s_mode) .. "，不能同时用于" .. mode_label(d_mode),
+                            "listen_port")
+                    end
+                    local sdom = (s.domain or ""):lower()
+                    if d_dom ~= "" and d_domains[sdom] then
+                        push_issue("error", "duplicate_domain",
+                            "域名 " .. sdom .. " 在端口 " .. d_port .. " 与现有规则冲突", "domain")
+                    end
+                    for _, al in ipairs(U.get_list(uci, s[".name"], "aliases", true)) do
+                        local alo = al:lower()
+                        if d_domains[alo] then
+                            push_issue("error", "duplicate_domain",
+                                "别名 " .. alo .. " 在端口 " .. d_port .. " 与现有规则冲突", "domain")
+                        end
                     end
                 end
             end
         end)
 
+        uci:foreach("minigate", "listener", function(s)
+            local l = normalize_listener_section(s)
+            if l.enabled == "1" and V.port(l.port) and l.port == d_port and l.mode ~= d_mode and not port_conflict_done then
+                port_conflict_done = true
+                local function ml(m)
+                    if m == "http" then return "HTTP" end
+                    if m == "mux" then return "HTTPS（含 HTTP 跳转）" end
+                    return "HTTPS"
+                end
+                push_issue("error", "port_protocol_conflict",
+                    "端口 " .. d_port .. " 已用于入口端口（" .. ml(l.mode) .. "），不能同时用于" .. ml(d_mode),
+                    "listen_port")
+            end
+        end)
+
+        uci:foreach("minigate", "port_forward", function(s)
+            local proto = tostring(s.protocol or "tcp")
+            if (s.enabled or "1") == "1" and proto ~= "udp" and tostring(s.listen_port or "") == d_port then
+                push_issue("error", "port_forward_conflict",
+                    "TCP 端口 " .. d_port .. " 已被端口转发规则占用", "listen_port")
+            end
+        end)
+
+        if d_mode == "mux" and not stream_module_present() then
+            push_issue("error", "missing_stream_module",
+                "同端口 HTTP 自动跳转 HTTPS 需要安装 nginx-mod-stream", "http_redirect")
+        end
+
         if d_ssl == "1" and d_dom ~= "" then
             local certs = cert_list()
             local mc = match_cert_from_list(certs, d_dom, d.cert_mode or "auto", d.cert_id)
             if not mc then
-                push_issue("error", "missing_cert", d_dom .. " 没有匹配的可用 SSL 证书")
+                push_issue("error", "missing_cert", d_dom .. " 没有匹配的可用 SSL 证书", "cert")
             else
                 if mc.match_type == "manual_mismatch" then
-                    push_issue("warning", "cert_mismatch", "所选证书未覆盖域名 " .. d_dom)
+                    push_issue("warning", "cert_mismatch", "所选证书未覆盖域名 " .. d_dom, "cert")
                 end
                 if mc.is_staging and (tostring(d.hsts or "0") == "1" or tostring(d.hsts or "0") == "2") then
-                    push_issue("warning", "staging_cert", "匹配到测试证书，HSTS 将被自动禁用")
+                    push_issue("warning", "staging_cert", "匹配到测试证书，HSTS 将被自动禁用", "cert")
                 end
             end
         end
 
-        -- 合并草稿问题并重新统计
         local has_err = false
         for _, iss in ipairs(draft_issues) do
             if iss.severity == "error" then has_err = true end
         end
-        write_json({
+        local resp = {
             success = true,
             ok = not has_err,
             issues = draft_issues,
             all_issues = data.issues,
             summary = data.summary
-        })
+        }
+        if #req_ports > 0 then
+            resp.ports = build_port_status(uci, req_ports, draft_id)
+        end
+        write_json(resp)
         return
     end
 
     data.success = true
+    if #req_ports > 0 then
+        data.ports = build_port_status(U.cursor(), req_ports)
+    end
     write_json(data)
 end
 
