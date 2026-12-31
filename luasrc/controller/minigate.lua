@@ -504,6 +504,27 @@ function U.next_id(uci, prefix)
     return prefix .. "_" .. tostring(os.time())
 end
 
+function U.next_hex_id(uci, prefix)
+    for _ = 1, 32 do
+        local hex = nil
+        local fh = io.open("/dev/urandom", "rb")
+        if fh then
+            local bytes = fh:read(4)
+            fh:close()
+            if bytes and #bytes == 4 then
+                local b1, b2, b3, b4 = bytes:byte(1, 4)
+                hex = string.format("%02x%02x%02x%02x", b1, b2, b3, b4)
+            end
+        end
+        if not hex then
+            hex = string.format("%08x", (os.time() * 2654435761 + math.random(0, 65535)) % 4294967296)
+        end
+        local cand = prefix .. "_" .. hex
+        if not uci:get("minigate", cand) then return cand end
+    end
+    return U.next_id(uci, prefix)
+end
+
 function U.reload_proxy()
     local sys = require "luci.sys"
     local rc = sys.call("/bin/sh /usr/lib/minigate/proxy.sh reload >/dev/null 2>&1")
@@ -895,6 +916,13 @@ function index()
     entry({"admin","services","minigate","proxy_extra_get"}, call("action_proxy_extra_get")).leaf = true
     entry({"admin","services","minigate","proxy_reload"}, post("action_proxy_reload")).leaf = true
     entry({"admin","services","minigate","proxy_access"}, call("action_proxy_access")).leaf = true
+
+    -- 5b. TCP/UDP 端口转发
+    entry({"admin","services","minigate","pf_list"}, call("action_pf_list")).leaf = true
+    entry({"admin","services","minigate","pf_save"}, post("action_pf_save")).leaf = true
+    entry({"admin","services","minigate","pf_toggle"}, post("action_pf_toggle")).leaf = true
+    entry({"admin","services","minigate","pf_delete"}, post("action_pf_delete")).leaf = true
+    entry({"admin","services","minigate","pf_probe"}, post("action_pf_probe")).leaf = true
 
     -- 6. 登录防护
     entry({"admin","services","minigate","lg_status"}, call("action_lg_status")).leaf = true
@@ -1407,6 +1435,15 @@ function action_status()
     end)
     table.sort(proxy_ports, function(a, b) return (tonumber(a) or 0) < (tonumber(b) or 0) end)
 
+    local port_forwards_count = 0
+    local port_forwards_total = 0
+    uci:foreach("minigate", "port_forward", function(s)
+        port_forwards_total = port_forwards_total + 1
+        if s.enabled == "1" then
+            port_forwards_count = port_forwards_count + 1
+        end
+    end)
+
     local proxy_state = read_state(C.PROXY_STATUS_FILE) or {}
     local acme_state = read_state(C.ACME_STATE_FILE) or {}
     local proxy_warnings = proxy_state.warnings or {}
@@ -1428,8 +1465,8 @@ function action_status()
 
     -- 聚合告警
     local alerts = {}
-    if enabled == "1" and #proxy_rules > 0 and not pr then
-        alerts[#alerts + 1] = {level="err", module="proxy", title="反向代理未运行", message="已启用代理规则但 Nginx 进程未运行", link="proxy"}
+    if enabled == "1" and (#proxy_rules > 0 or port_forwards_count > 0) and not pr then
+        alerts[#alerts + 1] = {level="err", module="proxy", title="反向代理未运行", message="已启用代理或端口转发规则但 Nginx 进程未运行", link="proxy"}
     end
     for _, w in ipairs(proxy_warnings) do
         alerts[#alerts + 1] = {level="warn", module="proxy", title="反向代理告警", message=w, link="proxy"}
@@ -1476,6 +1513,8 @@ function action_status()
         proxy_ports = proxy_ports,
         proxy_sites = proxy_sites,
         proxy_rules = proxy_rules,
+        port_forwards_count = port_forwards_count,
+        port_forwards_total = port_forwards_total,
         login_guard = lg_summary,
         providers_count = providers_count,
         notifiers_count = notifiers_count,
@@ -1795,9 +1834,10 @@ function action_backup_import()
 
     local allowed_types = {
         global=true, acme=true, login_guard=true, provider=true,
-        notifier=true, ddns=true, cert=true, proxy=true, proxy_location=true
+        notifier=true, ddns=true, cert=true, proxy=true, proxy_location=true,
+        port_forward=true
     }
-    local counts = {provider=0, notifier=0, ddns=0, cert=0, proxy=0, proxy_location=0}
+    local counts = {provider=0, notifier=0, ddns=0, cert=0, proxy=0, proxy_location=0, port_forward=0}
     local warnings = {}
     for sec, data in pairs(parsed.sections) do
         if not V.id(sec) or type(data) ~= "table" then
@@ -1874,8 +1914,8 @@ function action_backup_import()
     uci:set("minigate", "global", "schema_version", "2")
     U.commit(uci)
 
-    -- 若启用服务且有反代规则，先做配置测试，失败回滚
-    if uci:get("minigate", "global", "enabled") == "1" and counts.proxy > 0 then
+    -- 若启用服务且有反代或端口转发规则，先做配置测试，失败回滚
+    if uci:get("minigate", "global", "enabled") == "1" and (counts.proxy > 0 or counts.port_forward > 0) then
         local t_raw = H.safe_exec("/bin/sh /usr/lib/minigate/proxy.sh test 2>/dev/null")
         local t_res = H.parse_json(t_raw)
         if type(t_res) == "table" and t_res.ok == false then
@@ -4065,6 +4105,247 @@ function action_proxy_access()
     end
 
     write_json({visitors = result})
+end
+
+-- ============== TCP/UDP 端口转发 ==============
+
+local function valid_pf_timeout(raw, default_val)
+    if raw == nil then return default_val end
+    local s = H.trim(tostring(raw)):lower()
+    if s == "" then return default_val end
+    local num, unit = s:match("^(%d+)([smhd]?)$")
+    if not num then return nil end
+    local n = tonumber(num)
+    if not n or n < 1 or n > 86400 then return nil end
+    if unit == "" then unit = "s" end
+    return tostring(math.floor(n)) .. unit
+end
+
+function action_pf_list()
+    local fs = require "nixio.fs"
+    local uci = U.cursor()
+    local nginx_running = is_nginx_running()
+    local stream_module_ok = (fs.access("/usr/lib/nginx/modules/ngx_stream_module.so") and true)
+        or (H.safe_exec("nginx -V 2>&1"):find("--with-stream", 1, true) ~= nil)
+    local ipv6_listen = uci:get("minigate", "global", "ipv6_listen") or "0"
+    local pstate = read_state(C.PROXY_STATUS_FILE) or {}
+
+    local forwards = {}
+    uci:foreach("minigate", "port_forward", function(s)
+        local id = s[".name"]
+        forwards[#forwards + 1] = {
+            id = id,
+            enabled = (s.enabled == "1") and "1" or "0",
+            name = s.name or id,
+            protocol = s.protocol or "tcp",
+            listen_port = tostring(s.listen_port or ""),
+            ipv6_listen = s.ipv6_listen or "inherit",
+            target_addr = s.target_addr or "",
+            target_port = tostring(s.target_port or ""),
+            proxy_protocol = (s.proxy_protocol == "1") and "1" or "0",
+            connect_timeout = s.connect_timeout or "10s",
+            idle_timeout = s.idle_timeout or "300s",
+            access_mode = s.access_mode or "public",
+            allow_ip = U.get_list(uci, id, "allow_ip", true),
+            deny_ip = U.get_list(uci, id, "deny_ip", true),
+            note = s.note or ""
+        }
+    end)
+
+    write_json({
+        success = true,
+        nginx_running = nginx_running,
+        stream_module_ok = stream_module_ok and true or false,
+        ipv6_listen = ipv6_listen,
+        warnings = pstate.warnings or {},
+        forwards = forwards
+    })
+end
+
+function action_pf_save()
+    if not ensure_post() then return end
+    local p = read_payload()
+    local uci = U.cursor()
+
+    local name = H.trim(p.name or "")
+    if name ~= "" and not V.no_ctrl(name, 64) then
+        bad_request("规则名称无效（最多 64 字符且不可包含控制字符）")
+        return
+    end
+
+    local protocol = H.trim(p.protocol or "tcp"):lower()
+    if protocol ~= "tcp" and protocol ~= "udp" and protocol ~= "tcp_udp" then
+        bad_request("不支持的转发协议（仅支持 tcp / udp / tcp_udp）")
+        return
+    end
+
+    if not V.port(p.listen_port) then
+        bad_request("监听端口无效（1~65535）")
+        return
+    end
+    local lport = tostring(math.floor(tonumber(p.listen_port)))
+
+    local taddr = H.trim(p.target_addr or "")
+    if not V.host(taddr) then
+        bad_request("目标地址无效（请填写合法 IPv4 / IPv6 / 主机名）")
+        return
+    end
+
+    if not V.port(p.target_port) then
+        bad_request("目标端口无效（1~65535）")
+        return
+    end
+    local tport = tostring(math.floor(tonumber(p.target_port)))
+
+    local ipv6_listen = H.trim(p.ipv6_listen == nil and "inherit" or tostring(p.ipv6_listen))
+    if ipv6_listen == "" then ipv6_listen = "inherit" end
+    if ipv6_listen ~= "inherit" and ipv6_listen ~= "1" and ipv6_listen ~= "0" then
+        bad_request("IPv6 监听策略无效（仅支持 inherit / 1 / 0）")
+        return
+    end
+
+    local pp_raw = p.proxy_protocol
+    local proxy_protocol = "0"
+    if pp_raw == nil or pp_raw == "" or pp_raw == 0 or pp_raw == "0" or pp_raw == false then
+        proxy_protocol = "0"
+    elseif pp_raw == 1 or pp_raw == "1" or pp_raw == true then
+        proxy_protocol = "1"
+    else
+        bad_request("PROXY Protocol 参数无效（仅支持 0 或 1）")
+        return
+    end
+
+    local connect_timeout = valid_pf_timeout(p.connect_timeout, "10s")
+    if not connect_timeout then
+        bad_request("连接超时格式无效（如 10s、1m，范围 1~86400）")
+        return
+    end
+    local idle_timeout = valid_pf_timeout(p.idle_timeout, "300s")
+    if not idle_timeout then
+        bad_request("空闲超时格式无效（如 300s、10m，范围 1~86400）")
+        return
+    end
+
+    local amode = H.trim(p.access_mode == nil and "public" or tostring(p.access_mode))
+    if amode == "" then amode = "public" end
+    if amode ~= "public" and amode ~= "lan_only" and amode ~= "allow_list" then
+        bad_request("访问策略无效（仅支持 public / lan_only / allow_list）")
+        return
+    end
+
+    local allow_ip = H.to_list(p.allow_ip, true)
+    for _, ip in ipairs(allow_ip) do
+        if not V.cidr(ip) then
+            bad_request("允许 IP/CIDR 无效：" .. ip)
+            return
+        end
+    end
+    local deny_ip = H.to_list(p.deny_ip, true)
+    for _, ip in ipairs(deny_ip) do
+        if not V.cidr(ip) then
+            bad_request("拒绝 IP/CIDR 无效：" .. ip)
+            return
+        end
+    end
+
+    local note = H.trim(p.note or "")
+    if note ~= "" and not V.no_ctrl(note, 256) then
+        bad_request("备注无效（最多 256 字符且不可包含控制字符）")
+        return
+    end
+
+    local id = H.trim(p.id or "")
+    if id ~= "" then
+        if not V.id(id) or uci:get("minigate", id) ~= "port_forward" then
+            bad_request("指定的端口转发规则不存在")
+            return
+        end
+    else
+        id = U.next_hex_id(uci, "pf")
+        uci:section("minigate", "port_forward", id)
+    end
+
+    if name == "" then
+        name = string.upper(protocol) .. ":" .. lport .. " -> " .. taddr .. ":" .. tport
+    end
+
+    uci:set("minigate", id, "enabled", H.as_flag(p.enabled, "1"))
+    uci:set("minigate", id, "name", name:sub(1, 64))
+    uci:set("minigate", id, "protocol", protocol)
+    uci:set("minigate", id, "listen_port", lport)
+    uci:set("minigate", id, "ipv6_listen", ipv6_listen)
+    uci:set("minigate", id, "target_addr", taddr)
+    uci:set("minigate", id, "target_port", tport)
+    uci:set("minigate", id, "proxy_protocol", proxy_protocol)
+    uci:set("minigate", id, "connect_timeout", connect_timeout)
+    uci:set("minigate", id, "idle_timeout", idle_timeout)
+    uci:set("minigate", id, "access_mode", amode)
+    U.set_list(uci, id, "allow_ip", allow_ip)
+    U.set_list(uci, id, "deny_ip", deny_ip)
+    U.set_opt(uci, id, "note", note)
+
+    U.commit(uci)
+    local ok, msg, warnings = U.reload_proxy()
+    write_json({success = ok, id = id, message = msg, warnings = warnings})
+end
+
+function action_pf_toggle()
+    if not ensure_post() then return end
+    local p = read_payload()
+    local id = H.trim(p.id or "")
+    local uci = U.cursor()
+    if not V.id(id) or uci:get("minigate", id) ~= "port_forward" then
+        bad_request("端口转发规则不存在")
+        return
+    end
+    local flag = H.as_flag(p.enabled, "0")
+    uci:set("minigate", id, "enabled", flag)
+    U.commit(uci)
+    local ok, msg, warnings = U.reload_proxy()
+    write_json({success = ok, id = id, enabled = flag, message = msg, warnings = warnings})
+end
+
+function action_pf_delete()
+    if not ensure_post() then return end
+    local p = read_payload()
+    local id = H.trim(p.id or "")
+    local uci = U.cursor()
+    if not V.id(id) or uci:get("minigate", id) ~= "port_forward" then
+        bad_request("端口转发规则不存在")
+        return
+    end
+    uci:delete("minigate", id)
+    U.commit(uci)
+    local ok, msg, warnings = U.reload_proxy()
+    write_json({success = ok, message = ok and "端口转发规则已删除" or msg, warnings = warnings})
+end
+
+function action_pf_probe()
+    if not ensure_post() then return end
+    local p = read_payload()
+    local addr = H.trim(p.addr or "")
+    if not V.host(addr) then
+        bad_request("无效的目标地址")
+        return
+    end
+    if not V.port(p.port) then
+        bad_request("无效的目标端口（1~65535）")
+        return
+    end
+    local port = tostring(math.floor(tonumber(p.port)))
+    local raw = H.safe_exec("/bin/sh /usr/lib/minigate/proxy.sh probe tcp " ..
+        shellquote(addr) .. " " .. shellquote(port) .. " 2>/dev/null")
+    local data = H.parse_json(raw)
+    if type(data) ~= "table" then
+        write_json({success = true, ok = false, latency_ms = 0, message = "目标探测无响应"})
+        return
+    end
+    write_json({
+        success = true,
+        ok = (data.ok == true),
+        latency_ms = tonumber(data.latency_ms) or 0,
+        message = tostring(data.message or "")
+    })
 end
 
 -- ============== 登录防护 ==============

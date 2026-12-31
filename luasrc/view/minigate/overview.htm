@@ -752,6 +752,8 @@
     const warnings = MG.list(d.proxy_warnings);
     const ports = MG.list(d.proxy_ports);
     const running = !!d.proxy_running;
+    const pfCount = Number(d.port_forwards_count) || 0;
+    const pfTotal = Number(d.port_forwards_total) || 0;
     const valEl = document.getElementById('ov-proxy-val');
     const bodyEl = document.getElementById('ov-proxy-body');
     const portsEl = document.getElementById('ov-proxy-ports');
@@ -763,7 +765,11 @@
     else if (running && warnings.length > 0) { tone = 'warn'; badge = `${warnings.length} 条告警`; }
 
     setCardTone('ov-card-proxy', 'ov-proxy-badge', tone, badge);
-    valEl.innerHTML = `${enabledSites.length} <span class="mg-small mg-muted">启用 / 共 ${sites.length} 个站点</span>`;
+    const pfCountText = (pfCount > 0 && pfCount < pfTotal) ? `${pfCount}/${pfTotal}` : `${pfTotal}`;
+    const pfLinkHtml = pfTotal > 0
+      ? ` <span class="mg-small mg-muted">·</span> <a class="mg-link mg-small" href="${MG.esc(tabUrl('proxy?tab=forward'))}" title="已启用 ${pfCount} / 共 ${pfTotal} 条 TCP/UDP 端口转发">端口转发 ${pfCountText} 条</a>`
+      : '';
+    valEl.innerHTML = `${enabledSites.length} <span class="mg-small mg-muted">启用 / 共 ${sites.length} 个站点</span>${pfLinkHtml}`;
 
     if (portsEl) {
       if (ports.length) {
@@ -775,7 +781,9 @@
     }
 
     if (!enabledSites.length) {
-      bodyEl.innerHTML = `<div class="mg-muted">${running ? 'Nginx 运行中，暂无启用的反代站点。' : '尚未配置反向代理站点。'}</div>`;
+      bodyEl.innerHTML = pfTotal > 0
+        ? `<div class="mg-muted">${running ? 'Nginx 运行中' : 'Nginx 已停止'}，暂无启用的 HTTP 反代站点；已配置 <a class="mg-link" href="${MG.esc(tabUrl('proxy?tab=forward'))}">${pfTotal} 条端口转发</a>（${pfCount} 条启用）。</div>`
+        : `<div class="mg-muted">${running ? 'Nginx 运行中，暂无启用的反代站点。' : '尚未配置反向代理站点。'}</div>`;
       return;
     }
 

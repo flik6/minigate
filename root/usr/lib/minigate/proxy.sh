@@ -232,6 +232,31 @@ is_valid_cidr_or_ip() {
     esac
 }
 
+is_valid_target_addr() {
+    local addr="$1" inner
+    [ -n "$addr" ] || return 1
+    case "$addr" in
+        \[*\])
+            inner="${addr#\[}"
+            inner="${inner%\]}"
+            is_ipv6 "$inner"
+            return $?
+            ;;
+        *:*)
+            is_ipv6 "$addr"
+            return $?
+            ;;
+        *[!0-9.]*)
+            printf '%s\n' "$addr" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+            return $?
+            ;;
+        *)
+            is_ipv4 "$addr"
+            return $?
+            ;;
+    esac
+}
+
 is_valid_size() {
     case "$1" in
         0) return 0 ;;
@@ -960,7 +985,7 @@ generate_main_conf() {
         use_stream=1
     fi
     if [ "$use_stream" = "1" ] && [ ! -f "$STREAM_MODULE" ]; then
-        warn "同端口HTTP跳转需要 nginx-mod-stream，请先安装"
+        warn "同端口HTTP跳转或端口转发需要 nginx-mod-stream，请先安装"
         return 1
     fi
 
@@ -1998,6 +2023,8 @@ generate_sites() {
         add_site "$domain" "$lport" "$taddr" "$tport" "$ssl" "$h2s" "$ipv6_listen" "$global_redirect" "1" "1"
     done
 
+    generate_port_forwards "$ipv6_listen"
+
     reset_site_ctx
     write_lan_domains_list
 
@@ -2008,6 +2035,218 @@ generate_sites() {
         GEN_TMP=""
     fi
     return 0
+}
+
+# === TCP/UDP 端口转发（Nginx stream {}） ===
+
+write_pf_access_directives() {
+    local conf="$1" mode="$2" allow_ips="$3" deny_ips="$4" label="$5" emit_warn="${6:-1}"
+    local ip valid_cnt=0
+    case "$mode" in
+        lan_only)
+            cat >> "$conf" <<'SEOF'
+    allow 127.0.0.0/8;
+    allow 10.0.0.0/8;
+    allow 172.16.0.0/12;
+    allow 192.168.0.0/16;
+    allow ::1;
+    allow fc00::/7;
+    allow fe80::/10;
+    deny all;
+SEOF
+            ;;
+        allow_list)
+            for ip in $(printf '%s' "$allow_ips" | tr ',\n' '  '); do
+                [ -n "$ip" ] || continue
+                if is_valid_cidr_or_ip "$ip"; then
+                    echo "    allow ${ip};" >> "$conf"
+                    valid_cnt=$((valid_cnt + 1))
+                elif [ "$emit_warn" = "1" ]; then
+                    warn "端口转发 ${label}：忽略无效 allow_ip ${ip}"
+                fi
+            done
+            if [ "$valid_cnt" -eq 0 ] && [ "$emit_warn" = "1" ]; then
+                warn "端口转发 ${label}：allow_list 未配置有效允许 IP，已默认拒绝所有访问"
+            fi
+            echo "    deny all;" >> "$conf"
+            ;;
+        *)
+            for ip in $(printf '%s' "$deny_ips" | tr ',\n' '  '); do
+                [ -n "$ip" ] || continue
+                if is_valid_cidr_or_ip "$ip"; then
+                    echo "    deny ${ip};" >> "$conf"
+                    valid_cnt=$((valid_cnt + 1))
+                elif [ "$emit_warn" = "1" ]; then
+                    warn "端口转发 ${label}：忽略无效 deny_ip ${ip}"
+                fi
+            done
+            if [ "$valid_cnt" -gt 0 ]; then
+                echo "    allow all;" >> "$conf"
+            fi
+            ;;
+    esac
+}
+
+write_pf_server_block() {
+    local conf="$1" proto_part="$2" lport="$3" pf_ipv6="$4" target_host="$5" tport="$6"
+    local cto="$7" ito="$8" proxy_proto="$9"
+    shift 9
+    local access_mode="$1" allow_ips="$2" deny_ips="$3" label="$4" emit_warn="${5:-1}"
+    local udp_suffix=""
+    [ "$proto_part" = "udp" ] && udp_suffix=" udp"
+
+    cat >> "$conf" <<SEOF
+server {
+    listen ${lport}${udp_suffix};
+SEOF
+    [ "$pf_ipv6" = "1" ] && echo "    listen [::]:${lport}${udp_suffix};" >> "$conf"
+    write_pf_access_directives "$conf" "$access_mode" "$allow_ips" "$deny_ips" "$label" "$emit_warn"
+    cat >> "$conf" <<SEOF
+    proxy_pass ${target_host}:${tport};
+    proxy_connect_timeout ${cto};
+    proxy_timeout ${ito};
+SEOF
+    if [ "$proto_part" = "tcp" ] && [ "$proxy_proto" = "1" ]; then
+        echo "    proxy_protocol on;" >> "$conf"
+    fi
+    echo "}" >> "$conf"
+}
+
+generate_port_forwards() {
+    local ipv6_listen="${1:-$(get_ipv6_listen)}"
+    [ -n "${GEN_UCI_DUMP:-}" ] && [ -f "$GEN_UCI_DUMP" ] || return 0
+    local pf_secs sec sec_file="${GEN_TMP}/pf_sec.tmp"
+    pf_secs=$(grep '=port_forward$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
+    [ -n "$pf_secs" ] || return 0
+
+    for sec in $pf_secs; do
+        local enabled="" name="" proto="" lport="" raw_ipv6="" taddr="" tport=""
+        local proxy_proto="" raw_cto="" raw_ito="" access_mode="" raw_allow_ip="" raw_deny_ip=""
+        local line rest key val pfx="minigate.${sec}."
+        extract_section_dump "$sec" "$sec_file"
+        while IFS= read -r line; do
+            rest="${line#"$pfx"}"
+            [ "$rest" != "$line" ] || continue
+            key="${rest%%=*}"
+            val="${rest#*=}"
+            case "$key" in
+                allow_ip) raw_allow_ip="${raw_allow_ip:+${raw_allow_ip} }${val}"; continue ;;
+                deny_ip) raw_deny_ip="${raw_deny_ip:+${raw_deny_ip} }${val}"; continue ;;
+            esac
+            case "$val" in
+                *"'\''"*)
+                    val=$(uci -q get "minigate.${sec}.${key}" 2>/dev/null || true)
+                    ;;
+                \'*\')
+                    val="${val#\'}"
+                    val="${val%\'}"
+                    ;;
+            esac
+            case "$key" in
+                enabled) enabled="$val" ;;
+                name) name="$val" ;;
+                protocol) proto="$val" ;;
+                listen_port) lport="$val" ;;
+                ipv6_listen) raw_ipv6="$val" ;;
+                target_addr) taddr="$val" ;;
+                target_port) tport="$val" ;;
+                proxy_protocol) proxy_proto="$val" ;;
+                connect_timeout) raw_cto="$val" ;;
+                idle_timeout) raw_ito="$val" ;;
+                access_mode) access_mode="$val" ;;
+            esac
+        done < "$sec_file"
+
+        [ "$enabled" = "1" ] || continue
+        local label="${name:-$sec}"
+        proto="${proto:-tcp}"
+        case "$proto" in
+            tcp|udp|tcp_udp) ;;
+            *)
+                warn "跳过端口转发 ${label}：不支持的协议 ${proto}"
+                continue
+                ;;
+        esac
+        if ! is_valid_port "$lport"; then
+            warn "跳过端口转发 ${label}：监听端口无效（${lport}）"
+            continue
+        fi
+        if ! is_valid_target_addr "$taddr"; then
+            warn "跳过端口转发 ${label}：目标地址无效（${taddr}）"
+            continue
+        fi
+        if ! is_valid_port "$tport"; then
+            warn "跳过端口转发 ${label}：目标端口无效（${tport}）"
+            continue
+        fi
+
+        local pf_ipv6 cto="10s" ito="300s" norm allow_ips="" deny_ips=""
+        case "$raw_ipv6" in
+            1) pf_ipv6="1" ;;
+            0) pf_ipv6="0" ;;
+            *) pf_ipv6="$ipv6_listen" ;;
+        esac
+        if [ -n "$raw_cto" ] && norm=$(normalize_timeout "$raw_cto" 2>/dev/null); then
+            cto="$norm"
+        fi
+        if [ -n "$raw_ito" ] && norm=$(normalize_timeout "$raw_ito" 2>/dev/null); then
+            ito="$norm"
+        fi
+        case "$access_mode" in
+            public|lan_only|allow_list) ;;
+            *) access_mode="public" ;;
+        esac
+        [ -n "$raw_allow_ip" ] && allow_ips=$(uci_tokens_from_raw "$raw_allow_ip")
+        [ -n "$raw_deny_ip" ] && deny_ips=$(uci_tokens_from_raw "$raw_deny_ip")
+
+        local want_tcp=0 want_udp=0
+        case "$proto" in
+            tcp) want_tcp=1 ;;
+            udp) want_udp=1 ;;
+            tcp_udp) want_tcp=1; want_udp=1 ;;
+        esac
+
+        if [ "$want_tcp" = "1" ]; then
+            if [ -f "${GEN_TMP}/port_${lport}" ]; then
+                warn "跳过端口转发 ${label}（TCP）：端口 ${lport} 已被 HTTP/HTTPS 反向代理（$(port_mode_label "$(cat "${GEN_TMP}/port_${lport}")")）占用"
+                want_tcp=0
+            elif [ -f "${GEN_TMP}/pf_tcp_${lport}" ]; then
+                warn "跳过端口转发 ${label}（TCP）：端口 ${lport} 已被端口转发规则（$(cat "${GEN_TMP}/pf_tcp_${lport}")）占用"
+                want_tcp=0
+            else
+                printf '%s\n' "$label" > "${GEN_TMP}/pf_tcp_${lport}"
+            fi
+        fi
+
+        if [ "$want_udp" = "1" ]; then
+            if [ -f "${GEN_TMP}/pf_udp_${lport}" ]; then
+                warn "跳过端口转发 ${label}（UDP）：端口 ${lport} 已被端口转发规则（$(cat "${GEN_TMP}/pf_udp_${lport}")）占用"
+                want_udp=0
+            else
+                printf '%s\n' "$label" > "${GEN_TMP}/pf_udp_${lport}"
+            fi
+        fi
+
+        [ "$want_tcp" = "1" ] || [ "$want_udp" = "1" ] || continue
+
+        local target_host safe_sec conf emit_warn=1
+        target_host=$(format_target_host "$taddr")
+        safe_sec=$(printf '%s' "$sec" | tr -c 'A-Za-z0-9_-' '_')
+        conf="${STREAMS_DIR}/pf_${safe_sec}.conf"
+        : > "$conf"
+
+        if [ "$want_tcp" = "1" ]; then
+            write_pf_server_block "$conf" "tcp" "$lport" "$pf_ipv6" "$target_host" "$tport" \
+                "$cto" "$ito" "${proxy_proto:-0}" "$access_mode" "$allow_ips" "$deny_ips" "$label" "$emit_warn"
+            emit_warn=0
+        fi
+        if [ "$want_udp" = "1" ]; then
+            write_pf_server_block "$conf" "udp" "$lport" "$pf_ipv6" "$target_host" "$tport" \
+                "$cto" "$ito" "0" "$access_mode" "$allow_ips" "$deny_ips" "$label" "$emit_warn"
+        fi
+
+        log "端口转发: ${label} (${proto} :${lport} -> ${target_host}:${tport}, ipv6=${pf_ipv6})"
+    done
 }
 
 # === 局域网直连解析 ===
@@ -2355,6 +2594,39 @@ check_port_in_use() {
     return 0
 }
 
+# 检测系统上是否已有非 MiniGate 进程占用指定 UDP 监听端口
+check_udp_port_in_use() {
+    local port="$1" self_pid="$2" line pid_list p ppid owner=""
+    if command -v ss >/dev/null 2>&1; then
+        line=$(ss -H -lnup "sport = :${port}" 2>/dev/null | head -1)
+    elif command -v netstat >/dev/null 2>&1; then
+        line=$(netstat -lnup 2>/dev/null | awk -v p=":${port}" '$4 ~ p"$" { print; exit }')
+    else
+        return 1
+    fi
+    [ -n "$line" ] || return 1
+
+    if [ -n "$self_pid" ]; then
+        pid_list=$(printf '%s\n' "$line" | grep -oE 'pid=[0-9]+|[0-9]+/nginx' | grep -oE '[0-9]+')
+        local all_self=1
+        for p in $pid_list; do
+            if [ "$p" = "$self_pid" ]; then
+                continue
+            fi
+            ppid=$(awk '/^PPid:/ { print $2 }' "/proc/${p}/status" 2>/dev/null)
+            if [ "$ppid" != "$self_pid" ]; then
+                all_self=0
+                break
+            fi
+        done
+        [ -n "$pid_list" ] && [ "$all_self" = "1" ] && return 1
+    fi
+
+    owner=$(printf '%s\n' "$line" | grep -oE '"[^"]+"|[0-9]+/[A-Za-z0-9_.-]+' | head -1 | tr -d '"')
+    echo "${owner:-其他进程}"
+    return 0
+}
+
 # 输出当前配置校验 JSON（不修改任何线上配置）
 do_validate() {
     local vtmp global_redirect self_pid need_stream=0
@@ -2367,6 +2639,7 @@ do_validate() {
     GEN_TMP="$vtmp"
     : > "${vtmp}/issues.jsonl"
     : > "${vtmp}/ports_checked"
+    : > "${vtmp}/udp_ports_checked"
     prepare_uci_dump
     load_global_cache
 
@@ -2573,8 +2846,119 @@ do_validate() {
         validate_one "$sec" "$dom" "$lport" "$ssl" "$global_redirect" "auto" "" "0" "" "0"
     done
 
+    # 检查端口转发 config port_forward
+    local pf_secs
+    pf_secs=$(grep '=port_forward$' "$GEN_UCI_DUMP" 2>/dev/null | cut -d. -f2 | cut -d= -f1)
+    for sec in $pf_secs; do
+        total=$((total + 1))
+        local en="" name="" proto="" lport="" taddr="" tport="" amode="" raw_allow=""
+        local line rest key val pfx="minigate.${sec}."
+        extract_section_dump "$sec" "$vsec_file"
+        while IFS= read -r line; do
+            rest="${line#"$pfx"}"
+            [ "$rest" != "$line" ] || continue
+            key="${rest%%=*}"
+            val="${rest#*=}"
+            if [ "$key" = "allow_ip" ]; then
+                raw_allow="${raw_allow:+${raw_allow} }${val}"
+                continue
+            fi
+            case "$val" in
+                *"'\''"*)
+                    val=$(uci -q get "minigate.${sec}.${key}" 2>/dev/null || true)
+                    ;;
+                \'*\')
+                    val="${val#\'}"
+                    val="${val%\'}"
+                    ;;
+            esac
+            case "$key" in
+                enabled) en="$val" ;;
+                name) name="$val" ;;
+                protocol) proto="$val" ;;
+                listen_port) lport="$val" ;;
+                target_addr) taddr="$val" ;;
+                target_port) tport="$val" ;;
+                access_mode) amode="$val" ;;
+            esac
+        done < "$vsec_file"
+        [ "$en" = "1" ] || continue
+        enabled_cnt=$((enabled_cnt + 1))
+        need_stream=1
+        local label="${name:-$sec}" used owner
+        proto="${proto:-tcp}"
+        case "$proto" in
+            tcp|udp|tcp_udp) ;;
+            *)
+                add_issue error invalid_config "$sec" "$label" "${lport:-0}" "端口转发协议无效：${proto}"
+                continue
+                ;;
+        esac
+        if ! is_valid_port "$lport"; then
+            add_issue error invalid_config "$sec" "$label" 0 "端口转发监听端口无效：${lport}"
+            continue
+        fi
+        if ! is_valid_target_addr "$taddr"; then
+            add_issue error invalid_config "$sec" "$label" "$lport" "端口转发目标地址无效：${taddr}"
+            continue
+        fi
+        if ! is_valid_port "$tport"; then
+            add_issue error invalid_config "$sec" "$label" "$lport" "端口转发目标端口无效：${tport}"
+            continue
+        fi
+
+        if [ "$proto" = "tcp" ] || [ "$proto" = "tcp_udp" ]; then
+            if [ -f "${vtmp}/port_${lport}" ]; then
+                used=$(cat "${vtmp}/port_${lport}")
+                add_issue error port_conflict "$sec" "$label" "$lport" \
+                    "TCP 端口 ${lport} 已被 HTTP/HTTPS 反向代理（$(port_mode_label "$used")）占用"
+            elif [ -f "${vtmp}/pf_tcp_${lport}" ]; then
+                add_issue error port_conflict "$sec" "$label" "$lport" \
+                    "TCP 端口 ${lport} 与端口转发规则 $(cat "${vtmp}/pf_tcp_${lport}") 冲突"
+            else
+                printf '%s' "$sec" > "${vtmp}/pf_tcp_${lport}"
+            fi
+            if ! grep -qx "$lport" "${vtmp}/ports_checked" 2>/dev/null; then
+                echo "$lport" >> "${vtmp}/ports_checked"
+                if owner=$(check_port_in_use "$lport" "$self_pid"); then
+                    add_issue warning port_in_use "$sec" "$label" "$lport" \
+                        "TCP 端口 ${lport} 当前被本机进程（${owner}）占用"
+                fi
+            fi
+        fi
+
+        if [ "$proto" = "udp" ] || [ "$proto" = "tcp_udp" ]; then
+            if [ -f "${vtmp}/pf_udp_${lport}" ]; then
+                add_issue error port_conflict "$sec" "$label" "$lport" \
+                    "UDP 端口 ${lport} 与端口转发规则 $(cat "${vtmp}/pf_udp_${lport}") 冲突"
+            else
+                printf '%s' "$sec" > "${vtmp}/pf_udp_${lport}"
+            fi
+            if ! grep -qx "$lport" "${vtmp}/udp_ports_checked" 2>/dev/null; then
+                echo "$lport" >> "${vtmp}/udp_ports_checked"
+                if owner=$(check_udp_port_in_use "$lport" "$self_pid"); then
+                    add_issue warning port_in_use "$sec" "$label" "$lport" \
+                        "UDP 端口 ${lport} 当前被本机进程（${owner}）占用"
+                fi
+            fi
+        fi
+
+        if [ "$amode" = "allow_list" ]; then
+            local aips aip valid_acnt=0
+            aips=$(uci_tokens_from_raw "$raw_allow")
+            for aip in $(printf '%s' "$aips" | tr ',\n' '  '); do
+                [ -n "$aip" ] || continue
+                is_valid_cidr_or_ip "$aip" && valid_acnt=$((valid_acnt + 1))
+            done
+            if [ "$valid_acnt" -eq 0 ]; then
+                add_issue warning empty_allow_list "$sec" "$label" "$lport" \
+                    "白名单模式未配置有效允许 IP，将默认拒绝所有访问"
+            fi
+        fi
+    done
+
     if [ "$need_stream" = "1" ] && [ ! -f "$STREAM_MODULE" ]; then
-        add_issue error missing_stream_module "" "" 0 "同端口 HTTP 跳转需要 nginx-mod-stream，请先安装"
+        add_issue error missing_stream_module "" "" 0 "同端口 HTTP 跳转或端口转发需要 nginx-mod-stream，请先安装"
     fi
 
     local ok_bool="true" issues_json
@@ -2645,11 +3029,14 @@ do_probe() {
             ;;
     esac
 
-    # grpc / grpcs 或无 curl 时使用 TCP 探测
-    local t0 t1 ms
+    # grpc / grpcs / tcp 或无 curl 时使用 TCP 探测
+    local raw_addr="$addr" t0 t1 ms
+    case "$raw_addr" in
+        \[*\]) raw_addr="${raw_addr#\[}"; raw_addr="${raw_addr%\]}" ;;
+    esac
     t0=$(now_ms)
     if command -v nc >/dev/null 2>&1; then
-        if nc -z -w 2 "$addr" "$port" >/dev/null 2>&1; then
+        if nc -z -w 2 "$raw_addr" "$port" >/dev/null 2>&1; then
             t1=$(now_ms)
             ms=$((t1 - t0))
             [ "$ms" -lt 0 ] && ms=0
@@ -2664,7 +3051,28 @@ do_probe() {
             "$ms" "$(json_escape "$addr")" "$port"
         return 1
     fi
-    printf '{"ok":false,"code":0,"latency_ms":0,"message":"系统缺少 curl/nc 探测工具"}\n'
+    if command -v bash >/dev/null 2>&1; then
+        local bash_rc=1
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 2 bash -c 'exec 3<>"/dev/tcp/$1/$2" && exec 3>&-' _ "$raw_addr" "$port" >/dev/null 2>&1
+            bash_rc=$?
+        else
+            bash -c 'exec 3<>"/dev/tcp/$1/$2" && exec 3>&-' _ "$raw_addr" "$port" >/dev/null 2>&1
+            bash_rc=$?
+        fi
+        t1=$(now_ms)
+        ms=$((t1 - t0))
+        [ "$ms" -lt 0 ] && ms=0
+        if [ "$bash_rc" = "0" ]; then
+            printf '{"ok":true,"code":0,"latency_ms":%d,"message":"TCP 端口连通（%s）"}\n' \
+                "$ms" "$(json_escape "$scheme")"
+            return 0
+        fi
+        printf '{"ok":false,"code":0,"latency_ms":%d,"message":"无法连接 TCP %s:%s"}\n' \
+            "$ms" "$(json_escape "$addr")" "$port"
+        return 1
+    fi
+    printf '{"ok":false,"code":0,"latency_ms":0,"message":"系统缺少 curl/nc/bash 探测工具"}\n'
     return 1
 }
 
@@ -2691,9 +3099,16 @@ do_preview() {
     (
         render_in_sandbox "$tdir" || exit 1
         if [ -n "$target_id" ]; then
-            local row sfile sport
+            local row sfile sport safe_id pf_file
             row=$(awk -F'\t' -v id="$target_id" '$1 == id { print; exit }' "${tdir}/gen/site_map" 2>/dev/null)
             if [ -z "$row" ]; then
+                safe_id=$(printf '%s' "$target_id" | tr -c 'A-Za-z0-9_-' '_')
+                pf_file="${tdir}/streams/pf_${safe_id}.conf"
+                if [ -f "$pf_file" ]; then
+                    echo "# === port_forward (${target_id}) ==="
+                    cat "$pf_file"
+                    exit 0
+                fi
                 echo "# 未找到已启用的站点规则：${target_id}（可能已禁用、无证书或存在冲突被跳过）"
                 if [ -f "${tdir}/gen/warnings" ]; then
                     sed 's/^# WARN: /# 告警: /; s/^/# 告警: /' "${tdir}/gen/warnings"
