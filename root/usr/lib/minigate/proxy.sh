@@ -754,15 +754,23 @@ find_cert() {
     printf '%s\n' "$res" | cut -f1
 }
 
-# nginx 1.25 起用独立的 http2 指令；同时兼容以后的主版本号
+# nginx 1.25.1 起才支持独立的 http2 on; 指令（OpenWrt 23.05 的 nginx 1.25.0 仍需 listen ... http2）
 check_h2() {
-    local v major minor
-    v=$(nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
+    local v major minor patch rest
+    v=$(nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
     major=${v%%.*}
-    minor=${v#*.}
+    rest=${v#*.}
+    minor=${rest%%.*}
+    case "$rest" in
+        *.*) patch=${rest#*.} ;;
+        *) patch=0 ;;
+    esac
     case "$major" in ''|*[!0-9]*) major=0 ;; esac
     case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
-    if [ "$major" -gt 1 ] || { [ "$major" = "1" ] && [ "$minor" -ge 25 ]; }; then
+    case "$patch" in ''|*[!0-9]*) patch=0 ;; esac
+    if [ "$major" -gt 1 ] || \
+       { [ "$major" = "1" ] && [ "$minor" -gt 25 ]; } || \
+       { [ "$major" = "1" ] && [ "$minor" = "25" ] && [ "$patch" -ge 1 ]; }; then
         echo "new"
     else
         echo "old"
