@@ -1072,7 +1072,7 @@
     const streamOk = state.streamModuleOk;
     return (
       `<div class="mg-ios-hero">` +
-        `<div class="mg-ios-hero-icon">⇄</div>` +
+        `<div class="mg-ios-hero-icon" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></div>` +
         `<h3 class="mg-ios-hero-title">还没有入口端口</h3>` +
         `<p class="mg-ios-hero-desc">先准备一个入口端口，后续所有反向代理站点都挂在它上面。推荐 <strong>8443 · HTTPS + HTTP 自动跳转到 HTTPS</strong>。</p>` +
         `<div class="mg-ios-toolbar" style="justify-content:center">` +
@@ -1105,7 +1105,7 @@
     let html = '';
     if (state.listeners.length) {
       html += `<div class="mg-stack">${state.listeners.map(renderListenerCard).join('')}</div>`;
-      html += `<div><button type="button" class="mg-ios-btn mg-ios-btn-secondary" data-new-listener>＋ 新建入口端口</button></div>`;
+      html += `<button type="button" class="mg-ios-add-card" data-new-listener>新建入口端口</button>`;
     } else if (!legacy.length) {
       html += renderOnboarding();
     } else {
