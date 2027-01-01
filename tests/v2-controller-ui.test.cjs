@@ -700,18 +700,14 @@ test('all 7 v2 LuCI views have valid JS syntax, share head.htm, use zero native 
             .replace(/<%[=-][\s\S]*?%>/g, 'null')
             .replace(/<%:[\s\S]*?%>/g, 'null')
             .replace(/<%[\s\S]*?%>/g, '');
-        const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
-        let idx = 0;
-        while ((m = scriptRe.exec(masked)) !== null) {
-            if (/\bsrc\s*=/.test(m[1])) continue;
-            idx++;
-            const js = m[2];
-            const tmpJs = path.join(tmp, `${file}_${idx}.js`);
+        const resDir = path.join(root, 'root/www/luci-static/resources/minigate');
+        const checkJsSource = (label, js) => {
+            const tmpJs = path.join(tmp, `${label.replace(/[^a-zA-Z0-9_.-]/g, '_')}.js`);
             fs.writeFileSync(tmpJs, js);
             execFileSync(process.execPath, ['--check', tmpJs], { stdio: 'pipe' });
 
-            // Zero native alert/confirm/prompt calls in inline view scripts (MG.confirm is allowed)
-            assert.doesNotMatch(js, /(?:^|[^\w.$])(?:window\.)?(?:alert|confirm|prompt)\s*\(/, `${file} must not call native alert/confirm/prompt`);
+            // Zero native alert/confirm/prompt calls in view scripts (MG.confirm is allowed)
+            assert.doesNotMatch(js, /(?:^|[^\w.$])(?:window\.)?(?:alert|confirm|prompt)\s*\(/, `${label} must not call native alert/confirm/prompt`);
 
             // Every MG.get / MG.post endpoint must exist in controller with compatible method
             const epRe = /MG\.(get|post)\(\s*['"]([a-zA-Z0-9_]+)['"]/g;
@@ -719,19 +715,39 @@ test('all 7 v2 LuCI views have valid JS syntax, share head.htm, use zero native 
             while ((em = epRe.exec(js)) !== null) {
                 const [, verb, ep] = em;
                 const reg = routes.get(ep);
-                assert.ok(reg, `${file}: MG.${verb}('${ep}') is not registered in controller/minigate.lua`);
+                assert.ok(reg, `${label}: MG.${verb}('${ep}') is not registered in controller/minigate.lua`);
                 if (verb === 'post') {
-                    assert.equal(reg.method, 'post', `${file}: MG.post('${ep}') must map to post() route`);
+                    assert.equal(reg.method, 'post', `${label}: MG.post('${ep}') must map to post() route`);
                 } else if (ep !== 'update_check') {
-                    // overview.htm keeps a 404/405 fallback GET after POST update_check for backward compatibility
-                    assert.notEqual(reg.method, 'post', `${file}: MG.get('${ep}') hits a POST-only route`);
+                    // overview keeps a 404/405 fallback GET after POST update_check for backward compatibility
+                    assert.notEqual(reg.method, 'post', `${label}: MG.get('${ep}') hits a POST-only route`);
                 }
             }
+        };
+
+        const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+        let idx = 0;
+        while ((m = scriptRe.exec(masked)) !== null) {
+            const attrs = m[1];
+            const srcMatch = attrs.match(/\bsrc\s*=\s*["'][^"']*\/pages\/([a-zA-Z0-9_.-]+\.js)/i);
+            if (srcMatch) {
+                idx++;
+                const pageJsPath = path.join(resDir, 'pages', srcMatch[1]);
+                assert.ok(fs.existsSync(pageJsPath), `${file} references missing static script pages/${srcMatch[1]}`);
+                checkJsSource(`${file}->pages/${srcMatch[1]}`, fs.readFileSync(pageJsPath, 'utf8'));
+                continue;
+            }
+            if (/\bsrc\s*=/.test(attrs)) continue;
+            idx++;
+            checkJsSource(`${file}_${idx}`, m[2]);
         }
-        assert.ok(idx >= 1, `${file} must have inline controller script`);
+        assert.ok(idx >= 1, `${file} must include a page controller script`);
     }
 
-    // Verify log.htm consumes backend module_errors for deep-linked single-module views
-    const logView = fs.readFileSync(path.join(viewDir, 'log.htm'), 'utf8');
-    assert.match(logView, /res\.module_errors/);
+    // Validate shared ui.js syntax
+    execFileSync(process.execPath, ['--check', path.join(root, 'root/www/luci-static/resources/minigate/ui.js')], { stdio: 'pipe' });
+
+    // Verify log page consumes backend module_errors for deep-linked single-module views
+    const logJs = fs.readFileSync(path.join(root, 'root/www/luci-static/resources/minigate/pages/log.js'), 'utf8');
+    assert.match(logJs, /res\.module_errors/);
 });

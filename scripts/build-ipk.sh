@@ -5,7 +5,7 @@ ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 OUT_DIR="${1:-$ROOT_DIR/dist}"
 
 PKG_NAME="minigate"
-PKG_VERSION="2026.10.29"
+PKG_VERSION="2027.1.1"
 PKG_ARCH="all"
 PKG_FILE="${PKG_NAME}_${PKG_VERSION}_${PKG_ARCH}.ipk"
 DEPS="libc, luci-base, luci-compat, nginx-ssl, nginx-mod-stream, openssl-util, wget, curl, jsonfilter, nftables"
@@ -21,7 +21,7 @@ mkdir -p "$CONTROL_DIR" "$DATA_DIR" "$PKG_DIR" "$OUT_DIR"
 
 mkdir -p \
 	"$DATA_DIR/usr/lib/lua/luci/controller" \
-	"$DATA_DIR/usr/lib/lua/luci/model/cbi/minigate" \
+	"$DATA_DIR/usr/lib/lua/luci/model/minigate" \
 	"$DATA_DIR/usr/lib/lua/luci/view/minigate" \
 	"$DATA_DIR/www/luci-static/resources/minigate" \
 	"$DATA_DIR/usr/lib/minigate" \
@@ -38,10 +38,9 @@ mkdir -p \
 	"$DATA_DIR/usr/share/nftables.d/chain-pre/input"
 
 install -m 0644 "$ROOT_DIR/luasrc/controller/minigate.lua" "$DATA_DIR/usr/lib/lua/luci/controller/minigate.lua"
-if [ -d "$ROOT_DIR/luasrc/model/cbi/minigate" ]; then
-	for f in "$ROOT_DIR"/luasrc/model/cbi/minigate/*.lua; do
-		[ -f "$f" ] && install -m 0644 "$f" "$DATA_DIR/usr/lib/lua/luci/model/cbi/minigate/"
-	done
+if [ -d "$ROOT_DIR/luasrc/model/minigate" ]; then
+	mkdir -p "$DATA_DIR/usr/lib/lua/luci/model/minigate"
+	cp -R "$ROOT_DIR"/luasrc/model/minigate/. "$DATA_DIR/usr/lib/lua/luci/model/minigate/"
 fi
 if [ -d "$ROOT_DIR/luasrc/view/minigate" ]; then
 	for f in "$ROOT_DIR"/luasrc/view/minigate/*.htm; do
@@ -51,13 +50,11 @@ fi
 if [ -d "$ROOT_DIR/root/www/luci-static/resources/minigate" ]; then
 	cp -R "$ROOT_DIR"/root/www/luci-static/resources/minigate/. "$DATA_DIR/www/luci-static/resources/minigate/"
 	if command -v gzip >/dev/null 2>&1; then
-		for f in minigate.css minigate.js; do
-			if [ -f "$DATA_DIR/www/luci-static/resources/minigate/$f" ]; then
-				if gzip -9 -c "$DATA_DIR/www/luci-static/resources/minigate/$f" > "$DATA_DIR/www/luci-static/resources/minigate/${f}.gz"; then
-					chmod 0644 "$DATA_DIR/www/luci-static/resources/minigate/${f}.gz"
-				else
-					rm -f "$DATA_DIR/www/luci-static/resources/minigate/${f}.gz"
-				fi
+		find "$DATA_DIR/www/luci-static/resources/minigate" -type f \( -name '*.css' -o -name '*.js' \) | while IFS= read -r f; do
+			if gzip -9 -c "$f" > "${f}.gz"; then
+				chmod 0644 "${f}.gz"
+			else
+				rm -f "${f}.gz"
 			fi
 		done
 	fi
@@ -66,6 +63,12 @@ install -m 0755 "$ROOT_DIR"/root/usr/lib/minigate/*.sh "$DATA_DIR/usr/lib/miniga
 if [ -d "$ROOT_DIR/root/usr/lib/minigate/providers" ]; then
 	for f in "$ROOT_DIR"/root/usr/lib/minigate/providers/*.sh; do
 		[ -f "$f" ] && install -m 0755 "$f" "$DATA_DIR/usr/lib/minigate/providers/"
+	done
+fi
+if [ -d "$ROOT_DIR/root/usr/lib/minigate/proxy" ]; then
+	mkdir -p "$DATA_DIR/usr/lib/minigate/proxy"
+	for f in "$ROOT_DIR"/root/usr/lib/minigate/proxy/*.sh; do
+		[ -f "$f" ] && install -m 0755 "$f" "$DATA_DIR/usr/lib/minigate/proxy/"
 	done
 fi
 cp -R "$ROOT_DIR/root/usr/lib/minigate/geo" "$DATA_DIR/usr/lib/minigate/"
@@ -78,6 +81,8 @@ if [ -f "$ROOT_DIR/root/etc/hotplug.d/iface/99-minigate-ddns" ]; then
 fi
 install -m 0644 "$ROOT_DIR/root/usr/share/nftables.d/table-pre/20-minigate-login-guard.nft" "$DATA_DIR/usr/share/nftables.d/table-pre/"
 install -m 0644 "$ROOT_DIR/root/usr/share/nftables.d/chain-pre/input/20-minigate-login-guard.nft" "$DATA_DIR/usr/share/nftables.d/chain-pre/input/"
+install -m 0644 "$ROOT_DIR/root/usr/share/nftables.d/table-pre/30-minigate-ports.nft" "$DATA_DIR/usr/share/nftables.d/table-pre/"
+install -m 0644 "$ROOT_DIR/root/usr/share/nftables.d/chain-pre/input/30-minigate-ports.nft" "$DATA_DIR/usr/share/nftables.d/chain-pre/input/"
 chmod 0700 "$DATA_DIR/etc/minigate" "$DATA_DIR/etc/minigate/certs" "$DATA_DIR/etc/minigate/acme"
 
 if [ -f "$ROOT_DIR/po/zh-cn/minigate.po" ] && command -v po2lmo >/dev/null 2>&1; then
@@ -114,6 +119,7 @@ cat > "$CONTROL_DIR/postinst" <<'EOF'
 	chmod +x /etc/init.d/minigate
 	chmod +x /usr/lib/minigate/*.sh 2>/dev/null || true
 	[ -d /usr/lib/minigate/providers ] && chmod +x /usr/lib/minigate/providers/*.sh 2>/dev/null || true
+	[ -d /usr/lib/minigate/proxy ] && chmod +x /usr/lib/minigate/proxy/*.sh 2>/dev/null || true
 	[ -f /etc/hotplug.d/iface/99-minigate-ddns ] && chmod +x /etc/hotplug.d/iface/99-minigate-ddns 2>/dev/null || true
 	[ -f /etc/config/minigate ] && chmod 600 /etc/config/minigate
 	for d in /etc/minigate /etc/minigate/certs /etc/minigate/acme; do

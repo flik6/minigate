@@ -3,7 +3,7 @@
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
-CURRENT_VERSION="2026.10.29"
+CURRENT_VERSION="2027.1.1"
 REPOSITORY="flik6/minigate"
 API_URL="https://api.github.com/repos/${REPOSITORY}/releases/latest"
 DOWNLOAD_ROOT="https://github.com/${REPOSITORY}/releases/download"
@@ -160,11 +160,14 @@ backup_program() {
         usr/lib/minigate \
         usr/lib/lua/luci/controller/minigate.lua \
         usr/lib/lua/luci/model/cbi/minigate \
+        usr/lib/lua/luci/model/minigate \
         usr/lib/lua/luci/view/minigate \
         www/luci-static/resources/minigate \
         lib/upgrade/keep.d/minigate \
         usr/share/nftables.d/table-pre/20-minigate-login-guard.nft \
-        usr/share/nftables.d/chain-pre/input/20-minigate-login-guard.nft; do
+        usr/share/nftables.d/chain-pre/input/20-minigate-login-guard.nft \
+        usr/share/nftables.d/table-pre/30-minigate-ports.nft \
+        usr/share/nftables.d/chain-pre/input/30-minigate-ports.nft; do
         [ -e "/$path" ] && paths="$paths $path"
     done
 
@@ -180,13 +183,11 @@ precompress_static_assets() {
     local f
     command -v gzip >/dev/null 2>&1 || return 0
     [ -d "$dir" ] || return 0
-    for f in minigate.css minigate.js; do
-        if [ -f "${dir}/${f}" ]; then
-            if gzip -9 -c "${dir}/${f}" > "${dir}/${f}.gz" 2>/dev/null; then
-                chmod 644 "${dir}/${f}.gz" 2>/dev/null || true
-            else
-                rm -f "${dir}/${f}.gz"
-            fi
+    find "$dir" -type f \( -name '*.css' -o -name '*.js' \) | while IFS= read -r f; do
+        if gzip -9 -c "$f" > "${f}.gz" 2>/dev/null; then
+            chmod 644 "${f}.gz" 2>/dev/null || true
+        else
+            rm -f "${f}.gz"
         fi
     done
 }
@@ -201,10 +202,11 @@ restore_program() {
         /lib/upgrade/keep.d/minigate
     rm -rf /usr/lib/minigate \
         /usr/lib/lua/luci/model/cbi/minigate \
+        /usr/lib/lua/luci/model/minigate \
         /usr/lib/lua/luci/view/minigate \
         /www/luci-static/resources/minigate
     tar -xzf "$backup" -C / >> "$RUN_LOG" 2>&1 || return 1
-    chmod +x /etc/init.d/minigate /usr/lib/minigate/*.sh /usr/lib/minigate/providers/*.sh 2>/dev/null || true
+    chmod +x /etc/init.d/minigate /usr/lib/minigate/*.sh /usr/lib/minigate/providers/*.sh /usr/lib/minigate/proxy/*.sh 2>/dev/null || true
     [ -f /etc/hotplug.d/iface/99-minigate-ddns ] && chmod +x /etc/hotplug.d/iface/99-minigate-ddns 2>/dev/null || true
     [ -f /etc/config/minigate ] && chmod 600 /etc/config/minigate 2>/dev/null || true
     rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null || true

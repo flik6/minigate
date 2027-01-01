@@ -1,0 +1,3 @@
+# MiniGate 自动放行已启用的反代入口端口与端口转发（位于 20-minigate-login-guard 封禁规则之后）
+tcp dport @minigate_allow_tcp accept comment "minigate-auto-allow"
+udp dport @minigate_allow_udp accept comment "minigate-auto-allow"

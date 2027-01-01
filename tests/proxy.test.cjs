@@ -61,9 +61,9 @@ test('oversized nginx error log keeps its newest lines in the same file', () => 
 
 test('log trimming is scheduled and the visitor list reads the rotated access log', () => {
     const init = fs.readFileSync(path.join(root, 'root/etc/init.d/minigate'), 'utf8');
-    const controller = fs.readFileSync(path.join(root, 'luasrc/controller/minigate.lua'), 'utf8');
+    const overviewApi = fs.readFileSync(path.join(root, 'luasrc/model/minigate/api/overview.lua'), 'utf8');
     assert.match(init, /\/bin\/sh \/usr\/lib\/minigate\/proxy\.sh trim-logs/);
-    assert.match(controller, /cat \/var\/log\/minigate-access\.log\.1 \/var\/log\/minigate-access\.log 2>\/dev\/null \| tail -n 500/);
+    assert.match(overviewApi, /cat \/var\/log\/minigate-access\.log\.1 \/var\/log\/minigate-access\.log 2>\/dev\/null \| tail -n 500/);
 });
 
 // 用假的 uci / nginx 生成完整配置，检查跳过规则、回滚和状态文件
@@ -184,7 +184,8 @@ test('a configuration nginx rejects is rolled back so the last working files sta
 });
 
 test('nginx runs in the foreground under procd and clears stale sockets first', () => {
-    const source = fs.readFileSync(script, 'utf8');
+    const source = fs.readFileSync(script, 'utf8')
+        + '\n' + fs.readFileSync(path.join(root, 'root/usr/lib/minigate/proxy/runtime.sh'), 'utf8');
     assert.match(source, /do_run\(\) \{\n    mkdir -p "\$SOCKET_DIR"\n    rm -f "\$SOCKET_DIR"\/\*\.sock\n    exec nginx -c "\$NGINX_CONF" -g 'daemon off;'/);
     const init = fs.readFileSync(path.join(root, 'root/etc/init.d/minigate'), 'utf8');
     assert.match(init, /USE_PROCD=1/);

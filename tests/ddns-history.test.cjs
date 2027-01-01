@@ -7,7 +7,8 @@ const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const ddnsScript = path.join(root, 'root/usr/lib/minigate/ddns.sh');
-const controller = fs.readFileSync(path.join(root, 'luasrc/controller/minigate.lua'), 'utf8');
+const controller = fs.readFileSync(path.join(root, 'luasrc/controller/minigate.lua'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(root, 'luasrc/model/minigate/api/ddns.lua'), 'utf8');
 const model = fs.readFileSync(path.join(root, 'luasrc/model/cbi/minigate/ddns.lua'), 'utf8');
 const view = fs.readFileSync(path.join(root, 'luasrc/view/minigate/ddns_history.htm'), 'utf8');
 

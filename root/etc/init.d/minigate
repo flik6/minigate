@@ -96,7 +96,7 @@ start_service() {
     fi
 
     update_cron 1
-    config_digest "global proxy proxy_location port_forward" > "$STATE_DIR/digest.proxy"
+    config_digest "global listener proxy proxy_location port_forward" > "$STATE_DIR/digest.proxy"
     config_digest "provider ddns" > "$STATE_DIR/digest.ddns"
     [ "$MG_RELOADING" = "1" ] || run_background /bin/sh "$PROG_DIR/ddns.sh" force
 }
