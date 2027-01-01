@@ -2771,6 +2771,8 @@ html[data-mg-theme="dark"] body {
   gap: 14px;
   background: var(--mg-surface-muted);
 }
+.mg-drawer.mg-ios-drawer .mg-drawer-body > * { flex-shrink: 0; }
+.mg-drawer.mg-ios-drawer .mg-drawer-body details:not([open]) { overflow: visible; }
 .mg-drawer.mg-ios-drawer .mg-drawer-footer {
   background: var(--mg-surface);
   border-top: 1px solid var(--mg-border);
