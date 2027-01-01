@@ -185,7 +185,8 @@ test('invalid purge mode is rejected before files are changed', () => {
 });
 
 test('LuCI exposes only a confirmed POST uninstall action and runs a temporary script copy', () => {
-    const controller = fs.readFileSync(path.join(root, 'luasrc/controller/minigate.lua'), 'utf8');
+    const controller = fs.readFileSync(path.join(root, 'luasrc/controller/minigate.lua'), 'utf8')
+        + '\n' + fs.readFileSync(path.join(root, 'luasrc/model/minigate/api/jobs.lua'), 'utf8');
     assert.match(controller, /\{"admin","services","minigate","uninstall"\}, post\("action_uninstall"\)/);
     assert.match(controller, /confirm ~= "uninstall-minigate"/);
     assert.match(controller, /purge ~= "0" and purge ~= "1"/);

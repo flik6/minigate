@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=minigate
-PKG_VERSION:=2026.10.29
+PKG_VERSION:=2027.1.1
 PKG_RELEASE:=
 PKG_LICENSE:=MIT
 PKG_MAINTAINER:=MiniGate
@@ -35,10 +35,10 @@ endef
 define Package/$(PKG_NAME)/install
 	# LuCI files
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/controller
-	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/model/cbi/minigate
+	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/model/minigate
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/view/minigate
 	$(CP) ./luasrc/controller/minigate.lua $(1)/usr/lib/lua/luci/controller/
-	if [ -d ./luasrc/model/cbi/minigate ]; then $(CP) ./luasrc/model/cbi/minigate/*.lua $(1)/usr/lib/lua/luci/model/cbi/minigate/ 2>/dev/null || true; fi
+	if [ -d ./luasrc/model/minigate ]; then $(CP) ./luasrc/model/minigate/. $(1)/usr/lib/lua/luci/model/minigate/ 2>/dev/null || true; fi
 	if [ -d ./luasrc/view/minigate ]; then $(CP) ./luasrc/view/minigate/*.htm $(1)/usr/lib/lua/luci/view/minigate/ 2>/dev/null || true; fi
 
 	# Static LuCI resources (pre-compress .gz for OpenWrt uhttpd zero-CPU gzip transfer)
@@ -46,13 +46,11 @@ define Package/$(PKG_NAME)/install
 	if [ -d ./root/www/luci-static/resources/minigate ]; then \
 		$(CP) ./root/www/luci-static/resources/minigate/. $(1)/www/luci-static/resources/minigate/ 2>/dev/null || true; \
 		if command -v gzip >/dev/null 2>&1; then \
-			for f in minigate.css minigate.js; do \
-				if [ -f "$(1)/www/luci-static/resources/minigate/$$f" ]; then \
-					if gzip -9 -c "$(1)/www/luci-static/resources/minigate/$$f" > "$(1)/www/luci-static/resources/minigate/$$f.gz"; then \
-						chmod 644 "$(1)/www/luci-static/resources/minigate/$$f.gz"; \
-					else \
-						rm -f "$(1)/www/luci-static/resources/minigate/$$f.gz"; \
-					fi; \
+			find "$(1)/www/luci-static/resources/minigate" -type f \( -name '*.css' -o -name '*.js' \) | while IFS= read -r f; do \
+				if gzip -9 -c "$$f" > "$$f.gz"; then \
+					chmod 644 "$$f.gz"; \
+				else \
+					rm -f "$$f.gz"; \
 				fi; \
 			done; \
 		fi; \
@@ -63,6 +61,8 @@ define Package/$(PKG_NAME)/install
 	$(INSTALL_BIN) ./root/usr/lib/minigate/*.sh $(1)/usr/lib/minigate/
 	$(INSTALL_DIR) $(1)/usr/lib/minigate/providers
 	if [ -d ./root/usr/lib/minigate/providers ]; then $(INSTALL_BIN) ./root/usr/lib/minigate/providers/*.sh $(1)/usr/lib/minigate/providers/ 2>/dev/null || true; fi
+	$(INSTALL_DIR) $(1)/usr/lib/minigate/proxy
+	if [ -d ./root/usr/lib/minigate/proxy ]; then $(INSTALL_BIN) ./root/usr/lib/minigate/proxy/*.sh $(1)/usr/lib/minigate/proxy/ 2>/dev/null || true; fi
 	$(CP) ./root/usr/lib/minigate/geo $(1)/usr/lib/minigate/
 
 	# Login guard nftables sets and rules, loaded by fw4 on every reload
@@ -70,6 +70,8 @@ define Package/$(PKG_NAME)/install
 	$(INSTALL_DIR) $(1)/usr/share/nftables.d/chain-pre/input
 	$(INSTALL_DATA) ./root/usr/share/nftables.d/table-pre/20-minigate-login-guard.nft $(1)/usr/share/nftables.d/table-pre/
 	$(INSTALL_DATA) ./root/usr/share/nftables.d/chain-pre/input/20-minigate-login-guard.nft $(1)/usr/share/nftables.d/chain-pre/input/
+	$(INSTALL_DATA) ./root/usr/share/nftables.d/table-pre/30-minigate-ports.nft $(1)/usr/share/nftables.d/table-pre/
+	$(INSTALL_DATA) ./root/usr/share/nftables.d/chain-pre/input/30-minigate-ports.nft $(1)/usr/share/nftables.d/chain-pre/input/
 
 	# Sysupgrade keep list
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
@@ -109,6 +111,7 @@ define Package/$(PKG_NAME)/postinst
 	chmod +x /etc/init.d/minigate
 	chmod +x /usr/lib/minigate/*.sh 2>/dev/null || true
 	[ -d /usr/lib/minigate/providers ] && chmod +x /usr/lib/minigate/providers/*.sh 2>/dev/null || true
+	[ -d /usr/lib/minigate/proxy ] && chmod +x /usr/lib/minigate/proxy/*.sh 2>/dev/null || true
 	[ -f /etc/hotplug.d/iface/99-minigate-ddns ] && chmod +x /etc/hotplug.d/iface/99-minigate-ddns 2>/dev/null || true
 	[ -f /etc/config/minigate ] && chmod 600 /etc/config/minigate
 	for d in /etc/minigate /etc/minigate/certs /etc/minigate/acme; do

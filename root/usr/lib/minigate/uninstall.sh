@@ -212,11 +212,15 @@ remove_program_files() {
         "$(root_path /usr/lib/lua/luci/i18n/minigate.zh-cn.lmo)" \
         "$(root_path /usr/share/nftables.d/table-pre/20-minigate-login-guard.nft)" \
         "$(root_path /usr/share/nftables.d/chain-pre/input/20-minigate-login-guard.nft)" \
+        "$(root_path /usr/share/nftables.d/table-pre/30-minigate-ports.nft)" \
+        "$(root_path /usr/share/nftables.d/chain-pre/input/30-minigate-ports.nft)" \
         "$(root_path /lib/upgrade/keep.d/minigate)"
     rm -rf \
         "$(root_path /usr/lib/minigate/providers)" \
+        "$(root_path /usr/lib/minigate/proxy)" \
         "$(root_path /usr/lib/minigate)" \
         "$(root_path /usr/lib/lua/luci/model/cbi/minigate)" \
+        "$(root_path /usr/lib/lua/luci/model/minigate)" \
         "$(root_path /usr/lib/lua/luci/view/minigate)" \
         "$(root_path /www/luci-static/resources/minigate)"
 }

@@ -1,0 +1,8 @@
+# MiniGate 自动放行端口集合：随 fw4 每次重载自动重建，由 proxy/firewall.sh 同步填充
+set minigate_allow_tcp {
+	type inet_service
+}
+
+set minigate_allow_udp {
+	type inet_service
+}

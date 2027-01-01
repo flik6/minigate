@@ -246,7 +246,8 @@ test('state-changing LuCI endpoints require POST with the CSRF token', () => {
     assert.match(acme, /acmePost\('\]\]\.\.su\.\.\[\['/);
     assert.match(acme, /acmeGet\('\]\]\.\.ju\.\.\[\['/);
     assert.match(controller, /"acme_job"\}, call\("action_acme_job"\)\)/);
-    assert.match(controller, /sec:match\("\^\[%w_\]\+\$"\)/);
+    const ddnsApi = fs.readFileSync(path.join(root, 'luasrc/model/minigate/api/ddns.lua'), 'utf8');
+    assert.match(ddnsApi, /sec:match\("\^\[%w_\]\+\$"\)/);
 });
 
 test('login guard lists show whether each address failed over SSH, LuCI or was banned by hand', () => {

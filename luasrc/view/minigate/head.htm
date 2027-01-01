@@ -3,7 +3,7 @@ local mg_ctx = luci and luci.dispatcher and luci.dispatcher.context
 if not (mg_ctx and mg_ctx._mg_head_loaded) then
 	if mg_ctx then mg_ctx._mg_head_loaded = true end
 
-	local mg_ver = "2026.10.29"
+	local mg_ver = "2027.1.1"
 	local fh = io.open("/usr/lib/minigate/update.sh", "r")
 	if fh then
 		local chunk = fh:read(512) or ""
@@ -15,6 +15,10 @@ if not (mg_ctx and mg_ctx._mg_head_loaded) then
 	end
 
 	local mg_res = ((type(resource) == "string" and resource ~= "") and resource or "/luci-static/resources") .. "/minigate"
+	if mg_ctx then
+		mg_ctx._mg_res = mg_res
+		mg_ctx._mg_ver = mg_ver
+	end
 	local mg_csrf = (mg_ctx and mg_ctx.authtoken) or token or ""
 	local mg_base = (luci and luci.dispatcher and luci.dispatcher.build_url)
 		and luci.dispatcher.build_url("admin/services/minigate")
@@ -35,6 +39,7 @@ if not (mg_ctx and mg_ctx._mg_head_loaded) then
 	end
 -%>
 <link rel="stylesheet" href="<%=mg_res%>/minigate.css?v=<%=mg_ver%>" />
+<link rel="stylesheet" href="<%=mg_res%>/minigate-pages.css?v=<%=mg_ver%>" />
 <script type="text/javascript">
 window.MG_CSRF = <%=mg_js_str(mg_csrf)%>;
 window.MG_BASE = <%=mg_js_str(mg_base)%>;
@@ -42,4 +47,5 @@ window.MG_VERSION = <%=mg_js_str(mg_ver)%>;
 window.MG_CLIENT_IP = <%=mg_js_str(mg_client_ip)%>;
 </script>
 <script type="text/javascript" src="<%=mg_res%>/minigate.js?v=<%=mg_ver%>"></script>
+<script type="text/javascript" src="<%=mg_res%>/ui.js?v=<%=mg_ver%>"></script>
 <% end %>

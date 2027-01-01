@@ -2,9 +2,9 @@
 
 一个类似 Lucky 的轻量级 OpenWrt 网关管理应用，通过统一的 **7-Tab 现代 LuCI 工作台**集中管理：服务商与事件通知、多厂商动态 DNS、SSL 证书资产、Nginx 反向代理、登录防护与结构化日志。
 
-当前版本：**v2026.10.29**（v2 架构全面重构）。界面名称为 **MiniGate**，仓库地址为 [`flik6/minigate`](https://github.com/flik6/minigate)，OpenWrt 内部包名为 **`minigate`**。
+当前版本：**v2027.1.1**。界面名称为 **MiniGate**，仓库地址为 [`flik6/minigate`](https://github.com/flik6/minigate)，OpenWrt 内部包名为 **`minigate`**。
 
-> OpenWrt 用户请从 [Releases](https://github.com/flik6/minigate/releases/latest) 下载 `minigate_2026.10.29_all.ipk`。不要把 GitHub 自动生成的 `Source code (zip)` / `Source code (tar.gz)` 当安装包上传到 LuCI。
+> OpenWrt 用户请从 [Releases](https://github.com/flik6/minigate/releases/latest) 下载 `minigate_2027.1.1_all.ipk`。不要把 GitHub 自动生成的 `Source code (zip)` / `Source code (tar.gz)` 当安装包上传到 LuCI。
 
 ## 项目定位
 
@@ -123,20 +123,20 @@ MiniGate 面向需要自托管轻量网关能力的 OpenWrt / ImmortalWrt 用户
 
 从 [Releases](https://github.com/flik6/minigate/releases/latest) 下载：
 
-`minigate_2026.10.29_all.ipk`
+`minigate_2027.1.1_all.ipk`
 
 **通过 LuCI 界面安装：**
 1. 打开 LuCI → **系统** → **软件包**
 2. 点击 **上传软件包**
-3. 选择 `minigate_2026.10.29_all.ipk`，点击安装
+3. 选择 `minigate_2027.1.1_all.ipk`，点击安装
 
 **通过命令行安装：**
 
 ```bash
 cd /tmp
-wget -O minigate_2026.10.29_all.ipk https://github.com/flik6/minigate/releases/download/v2026.10.29/minigate_2026.10.29_all.ipk
+wget -O minigate_2027.1.1_all.ipk https://github.com/flik6/minigate/releases/download/v2027.1.1/minigate_2027.1.1_all.ipk
 opkg update
-opkg install /tmp/minigate_2026.10.29_all.ipk
+opkg install /tmp/minigate_2027.1.1_all.ipk
 rm -f /tmp/luci-indexcache /tmp/luci-modulecache 2>/dev/null
 /etc/init.d/uhttpd restart
 /etc/init.d/minigate restart
@@ -155,7 +155,7 @@ Release 用的 `.ipk` 请用仓库脚本生成，避免生成 Debian 风格 `ar`
 脚本会输出：
 
 ```text
-dist/minigate_2026.10.29_all.ipk
+dist/minigate_2027.1.1_all.ipk
 ```
 
 该文件外层是 OpenWrt/ImmortalWrt 24.10 兼容的 `tar.gz`，内部成员顺序为 `debian-binary`、`control.tar.gz`、`data.tar.gz`。
@@ -183,7 +183,7 @@ wget -qO- https://raw.githubusercontent.com/flik6/minigate/main/scripts/install.
 需要指定并核对具体版本时，执行：
 
 ```bash
-d="$(mktemp -d /tmp/minigate.XXXXXX)" && cd "$d" && wget -q https://github.com/flik6/minigate/releases/download/v2026.10.29/minigate-v2026.10.29-src.tar.gz && wget -q https://github.com/flik6/minigate/releases/download/v2026.10.29/SHA256SUMS && grep 'minigate-v2026.10.29-src.tar.gz$' SHA256SUMS | sha256sum -c - && tar xzf minigate-v2026.10.29-src.tar.gz && sh install.sh && /etc/init.d/uhttpd restart && /etc/init.d/minigate restart
+d="$(mktemp -d /tmp/minigate.XXXXXX)" && cd "$d" && wget -q https://github.com/flik6/minigate/releases/download/v2027.1.1/minigate-v2027.1.1-src.tar.gz && wget -q https://github.com/flik6/minigate/releases/download/v2027.1.1/SHA256SUMS && grep 'minigate-v2027.1.1-src.tar.gz$' SHA256SUMS | sha256sum -c - && tar xzf minigate-v2027.1.1-src.tar.gz && sh install.sh && /etc/init.d/uhttpd restart && /etc/init.d/minigate restart
 ```
 
 其中 `minigate.XXXXXX` 是临时目录模板，系统会自动把六个 `X` 替换为随机字符，避免与已有目录重名。该命令会校验源码包的 SHA-256、保留现有 minigate 配置并重启 LuCI 与 minigate 服务。
@@ -198,14 +198,14 @@ ssh root@192.168.1.1
 
 # 2. 在路由器上直接下载 Release 源码包
 cd /tmp
-wget -O minigate-src.tar.gz https://github.com/flik6/minigate/releases/download/v2026.10.29/minigate-v2026.10.29-src.tar.gz
-wget -O minigate-SHA256SUMS https://github.com/flik6/minigate/releases/download/v2026.10.29/SHA256SUMS
-awk '$2 == "minigate-v2026.10.29-src.tar.gz" {print $1 "  minigate-src.tar.gz"}' minigate-SHA256SUMS | sha256sum -c - || exit 1
+wget -O minigate-src.tar.gz https://github.com/flik6/minigate/releases/download/v2027.1.1/minigate-v2027.1.1-src.tar.gz
+wget -O minigate-SHA256SUMS https://github.com/flik6/minigate/releases/download/v2027.1.1/SHA256SUMS
+awk '$2 == "minigate-v2027.1.1-src.tar.gz" {print $1 "  minigate-src.tar.gz"}' minigate-SHA256SUMS | sha256sum -c - || exit 1
 
 # 3. 解压到独立目录并安装
-mkdir -p /tmp/minigate-v2026.10.29
-tar xzf minigate-src.tar.gz -C /tmp/minigate-v2026.10.29
-cd /tmp/minigate-v2026.10.29
+mkdir -p /tmp/minigate-v2027.1.1
+tar xzf minigate-src.tar.gz -C /tmp/minigate-v2027.1.1
+cd /tmp/minigate-v2027.1.1
 sh install.sh
 
 # 4. 启动服务
@@ -253,7 +253,7 @@ SSH 登录后执行上方「方法 2」的一条命令，保留原有配置并�
 ### IPK 升级
 
 ```bash
-opkg install --force-reinstall /tmp/minigate_2026.10.29_all.ipk
+opkg install --force-reinstall /tmp/minigate_2027.1.1_all.ipk
 rm -f /tmp/luci-indexcache /tmp/luci-modulecache 2>/dev/null
 /etc/init.d/minigate restart
 ```
@@ -500,6 +500,13 @@ minigate/
 ---
 
 ## 更新日志
+
+### v2027.1.1
+- **Web 服务与多类型子规则**：网关页面采用按端口分组结构；新建/编辑 Web 服务（端口、IPv4/IPv6、TLS、同端口 HTTP 跳转、防火墙自动放行）与子规则（反向代理 / 重定向 / 静态文件 / 关闭连接与自定义响应）拆分为独立居中弹窗。
+- **多防火墙自动放行**：自动适配 OpenWrt `fw4`（nftables 集合）、`UFW` 与 `iptables`/`ip6tables`，支持 Web 服务与端口转发独立开关。
+- **端口转发批量创建**：支持逗号分隔多端口、端口范围（如 `8000-8005`）与 `监听:目标` 批量创建。
+- **登录防护界面重构**：精简为「封禁记录」「防护策略」「白名单」3 标签布局，按需显示失败计数与防自锁提醒。
+- **代码架构全面模块化**：统一 `--mg-*` 设计系统与静态 `.gz` 预压缩，拆分 Lua 控制器、前端页面脚本与 `proxy.sh` 引擎。
 
 ### v2026.10.29（v2 全面重构）
 - **7-Tab 现代 LuCI 工作台**：总览、服务商、动态 DNS、SSL 证书、反向代理、登录防护、日志全面重构为无刷新交互界面；总览新增即时总开关（公网防自锁提示）、5 步新手引导、4 宫格健康状态、聚合告警、访客一键封禁及右上角「系统维护」4-Tab 抽屉（环境诊断 / 备份恢复 / 计划任务 / 更新卸载）

@@ -84,7 +84,7 @@ remove_legacy_geofence() {
 }
 remove_legacy_geofence
 
-mkdir -p /usr/lib/minigate /usr/lib/minigate/providers
+mkdir -p /usr/lib/minigate /usr/lib/minigate/providers /usr/lib/minigate/proxy
 mkdir -p /etc/minigate/acme /etc/minigate/certs /etc/minigate/nginx/sites /etc/minigate/nginx/streams /etc/minigate/login-guard
 rm -f /usr/lib/minigate/after_commit.sh /usr/lib/minigate/geofence.sh
 cp "$D"/root/usr/lib/minigate/*.sh /usr/lib/minigate/
@@ -94,6 +94,12 @@ if [ -d "$D/root/usr/lib/minigate/providers" ]; then
         [ -f "$f" ] && cp "$f" /usr/lib/minigate/providers/
     done
     chmod +x /usr/lib/minigate/providers/*.sh 2>/dev/null || true
+fi
+if [ -d "$D/root/usr/lib/minigate/proxy" ]; then
+    for f in "$D"/root/usr/lib/minigate/proxy/*.sh; do
+        [ -f "$f" ] && cp "$f" /usr/lib/minigate/proxy/
+    done
+    chmod +x /usr/lib/minigate/proxy/*.sh 2>/dev/null || true
 fi
 cp -R "$D"/root/usr/lib/minigate/geo /usr/lib/minigate/
 cp "$D"/root/etc/init.d/minigate /etc/init.d/; chmod +x /etc/init.d/minigate
@@ -107,6 +113,8 @@ fi
 mkdir -p /usr/share/nftables.d/table-pre /usr/share/nftables.d/chain-pre/input
 cp "$D"/root/usr/share/nftables.d/table-pre/20-minigate-login-guard.nft /usr/share/nftables.d/table-pre/
 cp "$D"/root/usr/share/nftables.d/chain-pre/input/20-minigate-login-guard.nft /usr/share/nftables.d/chain-pre/input/
+cp "$D"/root/usr/share/nftables.d/table-pre/30-minigate-ports.nft /usr/share/nftables.d/table-pre/
+cp "$D"/root/usr/share/nftables.d/chain-pre/input/30-minigate-ports.nft /usr/share/nftables.d/chain-pre/input/
 # sysupgrade 升级保留配置与证书目录
 if [ -f "$D/root/lib/upgrade/keep.d/minigate" ]; then
     mkdir -p /lib/upgrade/keep.d
@@ -181,14 +189,11 @@ if [ -d /etc/minigate/acme/data/dnsapi ] && [ -f /usr/lib/minigate/acme.sh ]; th
     /bin/sh /usr/lib/minigate/acme.sh prune >/dev/null 2>&1 || true
 fi
 
-mkdir -p /usr/lib/lua/luci/controller
-mkdir -p /usr/lib/lua/luci/model/cbi/minigate
-mkdir -p /usr/lib/lua/luci/view/minigate
+mkdir -p /usr/lib/lua/luci/controller /usr/lib/lua/luci/model/minigate /usr/lib/lua/luci/view/minigate
+rm -rf /usr/lib/lua/luci/model/cbi/minigate
 cp "$D"/luasrc/controller/minigate.lua /usr/lib/lua/luci/controller/
-if [ -d "$D/luasrc/model/cbi/minigate" ]; then
-    for f in "$D"/luasrc/model/cbi/minigate/*.lua; do
-        [ -f "$f" ] && cp "$f" /usr/lib/lua/luci/model/cbi/minigate/
-    done
+if [ -d "$D/luasrc/model/minigate" ]; then
+    cp -R "$D"/luasrc/model/minigate/. /usr/lib/lua/luci/model/minigate/
 fi
 if [ -d "$D/luasrc/view/minigate" ]; then
     for f in "$D"/luasrc/view/minigate/*.htm; do
@@ -199,13 +204,11 @@ if [ -d "$D/root/www/luci-static/resources/minigate" ]; then
     mkdir -p /www/luci-static/resources/minigate
     cp -R "$D"/root/www/luci-static/resources/minigate/. /www/luci-static/resources/minigate/
     if command -v gzip >/dev/null 2>&1; then
-        for f in minigate.css minigate.js; do
-            if [ -f "/www/luci-static/resources/minigate/$f" ]; then
-                if gzip -9 -c "/www/luci-static/resources/minigate/$f" > "/www/luci-static/resources/minigate/${f}.gz" 2>/dev/null; then
-                    chmod 644 "/www/luci-static/resources/minigate/${f}.gz" 2>/dev/null || true
-                else
-                    rm -f "/www/luci-static/resources/minigate/${f}.gz"
-                fi
+        find /www/luci-static/resources/minigate -type f \( -name '*.css' -o -name '*.js' \) | while IFS= read -r f; do
+            if gzip -9 -c "$f" > "${f}.gz" 2>/dev/null; then
+                chmod 644 "${f}.gz" 2>/dev/null || true
+            else
+                rm -f "${f}.gz"
             fi
         done
     fi
